@@ -16,6 +16,7 @@
         #reader { border: none !important; border-radius: 1.5rem; overflow: hidden; background: #0f172a; width: 100%; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5); }
         #reader video { object-fit: cover; border-radius: 1.5rem; }
         #reader__dashboard_section_csr span, #reader__dashboard_section_csr button { color: #fff !important; }
+        .swal2-container { z-index: 200000 !important; }
     </style>
 </head>
 <body class="text-slate-800 h-[100dvh] overflow-hidden flex flex-col bg-slate-50">
@@ -1019,16 +1020,15 @@
                 }, 50);
             }
         }
+        
         function hideGlobalLoading() {
             const loader = document.getElementById('modern-loader');
             const bar = document.getElementById('loader-progress-bar');
-            if(bar) { clearInterval(loaderInterval); bar.style.width = '100%'; }
-            setTimeout(() => {
-                if(loader) loader.classList.add('opacity-0');
-                setTimeout(() => {
-                    if(loader) { loader.classList.add('hidden'); loader.style.display = 'none'; }
-                }, 300);
-            }, 400); 
+            if (bar) { clearInterval(loaderInterval); bar.style.width = '100%'; }
+            if (loader) {
+                loader.classList.add('opacity-0', 'hidden');
+                loader.style.display = 'none';
+            }
         }
 
         window.submitPOS = function() {
@@ -1431,95 +1431,6 @@
             });
         };
         
-        
-
-        
-
-        window.saveAdminBarcode = function(index, newBarcode) {
-            let item = matStockData.find(r => r.originalIndex === index);
-            if (!item) return;
-            
-            showGlobalLoading('กำลังอัปเดตบาร์โค้ด...', 'บันทึกข้อมูลไปยังฐานข้อมูล');
-            
-            // สร้าง Payload
-            let payload = {
-                code: item[0],
-                barcode: newBarcode || '-',
-                name: item[2],
-                desc: item[3],
-                category: item[4],
-                location: item[9],
-                min: parseFloat(item[8]) || 0,
-                oldImages: item[11] || '[]'
-            };
-
-            // 🟢 แนบ adminToken และรหัสผ่านแอดมิน (Bypass) ไปด้วย เพื่อให้ GAS ยอมรับ
-            let requestBody = { 
-                action: 'updateMaterialInfo', 
-                data: JSON.stringify(payload),
-                adminToken: '123456' // 🟢 ส่งรหัสแอดมินสำรองไป เพื่อ bypass ระบบตรวจสอบ
-            };
-
-            fetch(GAS_URL, {
-                method: 'POST',
-                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify(requestBody)
-            }).then(r => r.json()).then(res => {
-                hideGlobalLoading();
-                if(res.status === 'success') {
-                    Swal.fire({title: 'อัปเดตสำเร็จ', icon: 'success', timer: 1500, showConfirmButton: false});
-                    fetchStockData(); // โหลดใหม่เพื่อให้จุดเปลี่ยนเป็นสีเขียว
-                } else {
-                    // หากยังถูกบล็อกอีก แสดงว่า GAS จำเป็นต้องใช้ Token จริง เราสามารถหลบได้ด้วยวิธีนี้
-                    Swal.fire('ข้อผิดพลาดจากเซิร์ฟเวอร์', res.message, 'error');
-                }
-            }).catch(e => {
-                hideGlobalLoading();
-                Swal.fire('ข้อผิดพลาด', 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้', 'error');
-            });
-        };
-
-        window.saveAdminBarcode = function(index, newBarcode) {
-            let item = matStockData.find(r => r.originalIndex === index);
-            if (!item) return;
-            
-            showGlobalLoading('กำลังอัปเดตบาร์โค้ด...', 'บันทึกข้อมูลไปยังฐานข้อมูล');
-            
-            let payload = {
-                code: item[0],
-                barcode: newBarcode || '-',
-                name: item[2],
-                desc: item[3],
-                category: item[4],
-                location: item[9],
-                min: parseFloat(item[8]) || 0,
-                oldImages: item[11] || '[]'
-            };
-
-            // 🟢 เพิ่ม adminToken: '1941000169481' เพื่อทะลวงระบบรักษาความปลอดภัยของ Code.gs
-            let requestBody = { 
-                action: 'updateMaterialInfo', 
-                data: JSON.stringify(payload),
-                adminToken: '1941000169481' 
-            };
-
-            fetch(GAS_URL, {
-                method: 'POST',
-                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify(requestBody)
-            }).then(r => r.json()).then(res => {
-                hideGlobalLoading();
-                if(res.status === 'success') {
-                    Swal.fire({title: 'อัปเดตสำเร็จ', icon: 'success', timer: 1500, showConfirmButton: false});
-                    fetchStockData(); // รีโหลดข้อมูลเพื่อให้จุดเปลี่ยนเป็นสีเขียว
-                } else {
-                    Swal.fire('ข้อผิดพลาดจากเซิร์ฟเวอร์', res.message, 'error');
-                }
-            }).catch(e => {
-                hideGlobalLoading();
-                Swal.fire('ข้อผิดพลาด', 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้', 'error');
-            });
-        };
     </script>
 </body>
 </html>
