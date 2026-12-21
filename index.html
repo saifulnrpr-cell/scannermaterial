@@ -194,29 +194,81 @@
         const beepSound = new Audio("https://actions.google.com/sounds/v1/alarms/beep_short.ogg");
         let liffTimeoutId; 
 
+        const CACHE_KEY_USER = 'liff_verified_user_v1';
+        const CACHE_EXPIRE_MS = 7 * 24 * 60 * 60 * 1000; // จำการล็อกอินไว้ 7 วัน
+
+        window.manualLiffLogin = function() {
+            localStorage.removeItem(CACHE_KEY_USER);
+            if (typeof liff !== 'undefined') {
+                liff.login();
+            } else {
+                location.reload();
+            }
+        };
+
+        window.clearLiffCacheAndReload = function() {
+            localStorage.removeItem(CACHE_KEY_USER);
+            if (typeof liff !== 'undefined' && liff.isLoggedIn()) {
+                liff.logout();
+            }
+            location.reload();
+        };
+
+        function applyLoggedInUserUI(userObj) {
+            userRealName = userObj.name;
+            userAccessRight = userObj.access || '';
+            document.getElementById('pos-ref').value = userRealName;
+
+            let picUrl = userObj.pictureUrl || ('https://ui-avatars.com/api/?name=' + encodeURIComponent(userObj.displayName || userRealName) + '&background=dbeafe&color=1e40af&size=128&rounded=true&bold=true');
+            let statusEl = document.getElementById('status-indicator');
+            if (statusEl) {
+                statusEl.className = 'text-[11px] font-bold text-emerald-600 flex items-center gap-1.5 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100 shadow-sm transition-all';
+                statusEl.innerHTML = `<img src="${picUrl}" class="w-4 h-4 rounded-full border border-emerald-200"> ${userRealName}`;
+            }
+        }
+
         document.addEventListener("DOMContentLoaded", async function() {
             let ts = new Date();
             document.getElementById('pos-date').value = ts.getFullYear() + "-" + String(ts.getMonth() + 1).padStart(2, '0') + "-" + String(ts.getDate()).padStart(2, '0');
-            
+
+            // 🟢 1. เช็ก Cache ในเครื่องก่อน ถ้าเคยยืนยันตัวตนแล้วและยังไม่หมดอายุ ให้เข้าใช้งานทันที
+            try {
+                const cachedStr = localStorage.getItem(CACHE_KEY_USER);
+                if (cachedStr) {
+                    const cached = JSON.parse(cachedStr);
+                    if (cached && cached.name && cached.savedAt && (Date.now() - cached.savedAt < CACHE_EXPIRE_MS)) {
+                        applyLoggedInUserUI(cached);
+                        fetchStockData();
+                        // อุ่นเครื่อง LIFF เบื้องหลังเพื่อให้ปุ่ม liff.closeWindow() ทำงานได้ปกติ
+                        liff.init({ liffId: LIFF_ID }).catch(() => {});
+                        return;
+                    }
+                }
+            } catch (e) {
+                localStorage.removeItem(CACHE_KEY_USER);
+            }
+
+            // 🟢 2. ถ้ายังไม่มี Cache ค่อยเชื่อมต่อ LINE LIFF
             showGlobalLoading('กำลังเชื่อมต่อระบบ...', 'เพื่อยืนยันตัวตนการเข้าใช้งาน');
-            
+
             try {
                 await liff.init({ liffId: LIFF_ID });
-                
+
                 if (liff.isLoggedIn()) {
                     await processLiffLogin();
                 } else {
-                    if (liff.isInClient()) {
-                        hideGlobalLoading();
-                        Swal.fire('ข้อผิดพลาดจาก LINE', 'ไม่สามารถอ่านข้อมูลโปรไฟล์ได้ กรุณาปิดแล้วเปิดใหม่', 'error');
-                    } else {
-                        liff.login();
-                    }
+                    liff.login();
                 }
             } catch (err) {
                 hideGlobalLoading();
                 console.error("LIFF Init Error:", err);
-                Swal.fire('ระบบขัดข้อง', 'การเชื่อมต่อ LIFF ล้มเหลว โปรดลองรีเฟรชหน้าจออีกครั้ง', 'error');
+                const fb = document.getElementById('fallback-ui');
+                if (fb) {
+                    fb.classList.remove('hidden');
+                    setTimeout(() => fb.classList.remove('opacity-0'), 50);
+                } else {
+                    Swal.fire('ระบบขัดข้อง', 'การเชื่อมต่อ LIFF ล้มเหลว โปรดลองรีเฟรชหน้าจออีกครั้ง', 'error');
+                }
             }
         });
 
@@ -231,17 +283,18 @@
                     title: 'เชื่อมต่อขัดข้อง',
                     text: 'ไม่สามารถดึงข้อมูลโปรไฟล์จากบัญชี LINE ของคุณได้ โปรดลองอีกครั้ง',
                     icon: 'warning',
+                    confirmButtonText: 'ลองใหม่',
                     confirmButtonColor: '#3b82f6'
                 }).then(() => {
-                    location.reload(); 
+                    location.reload();
                 });
             }
         }
 
-        async function verifyLiffUser(profile) {
+        async function verifyLiffUser(profile, retryCount = 0) {
             try {
                 const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 12000); 
+                const timeoutId = setTimeout(() => controller.abort(), 25000); // ขยายเวลาเป็น 25 วินาที กัน GAS Cold Start
 
                 const response = await fetch(GAS_URL, {
                     method: 'POST',
@@ -249,32 +302,34 @@
                     body: JSON.stringify({ action: 'verifyLiffUser', userId: profile.userId }),
                     signal: controller.signal
                 });
-                
+
                 clearTimeout(timeoutId);
                 const res = await response.json();
 
                 if (res.status === 'success') {
-                    userRealName = res.user.name;
-                    // 🟢 ตรวจสอบให้ชัวร์ว่าเราดึงสิทธิ์ผู้ใช้งานมาเก็บไว้จริงๆ
-                    userAccessRight = res.user.access || ''; 
-                    
-                    document.getElementById('pos-ref').value = userRealName; 
-                    
-                    let picUrl = profile.pictureUrl || ('https://ui-avatars.com/api/?name=' + encodeURIComponent(profile.displayName) + '&background=dbeafe&color=1e40af&size=128&rounded=true&bold=true');
+                    const userObj = {
+                        userId: profile.userId,
+                        name: res.user.name,
+                        access: res.user.access || '',
+                        displayName: profile.displayName,
+                        pictureUrl: profile.pictureUrl || '',
+                        savedAt: Date.now()
+                    };
 
-                    let statusEl = document.getElementById('status-indicator');
-                    statusEl.className = 'text-[11px] font-bold text-emerald-600 flex items-center gap-1.5 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100 shadow-sm transition-all';
-                    statusEl.innerHTML = `<img src="${picUrl}" class="w-4 h-4 rounded-full border border-emerald-200"> ${userRealName}`;
-                    
-                    hideGlobalLoading(); 
+                    // 🟢 บันทึกสิทธิ์ลงเครื่องไว้ใช้ครั้งถัดไป
+                    localStorage.setItem(CACHE_KEY_USER, JSON.stringify(userObj));
+                    applyLoggedInUserUI(userObj);
+                    hideGlobalLoading();
 
                     if ('speechSynthesis' in window) {
                         let speech = new SpeechSynthesisUtterance("เข้าสู่ระบบสำเร็จ ยินดีต้อนรับค่ะ");
                         speech.lang = 'th-TH'; speech.rate = 1.0; speech.pitch = 1.0;
-                        window.speechSynthesis.speak(speech); 
+                        window.speechSynthesis.speak(speech);
                     } else {
-                        beepSound.play().catch(e=>{});
+                        beepSound.play().catch(e => {});
                     }
+
+                    let picUrl = userObj.pictureUrl || ('https://ui-avatars.com/api/?name=' + encodeURIComponent(profile.displayName) + '&background=dbeafe&color=1e40af&size=128&rounded=true&bold=true');
 
                     Swal.fire({
                         html: `
@@ -303,7 +358,7 @@
                             confirmButton: 'w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black py-3.5 rounded-2xl shadow-lg shadow-blue-500/30 transition-all mt-6 text-base'
                         }
                     }).then(() => {
-                        fetchStockData(); 
+                        fetchStockData();
                     });
 
                 } else if (res.status === 'pending_approval') {
@@ -322,12 +377,23 @@
                     promptUserRegistration(profile);
                 } else {
                     hideGlobalLoading();
-                    Swal.fire({title:'ไม่อนุญาต', text: res.message, icon:'error', allowOutsideClick:false, showConfirmButton:false, customClass:{popup:'!rounded-[2rem]'}});
+                    Swal.fire({ title: 'ไม่อนุญาต', text: res.message, icon: 'error', allowOutsideClick: false, showConfirmButton: false, customClass: { popup: '!rounded-[2rem]' } });
                 }
             } catch (e) {
+                // 🟢 ถ้าเชื่อมต่อล้มเหลวหรือ Timeout ให้ลองใหม่อัตโนมัติ 1 ครั้งก่อนแจ้งเตือน
+                if (retryCount < 1) {
+                    console.warn("Verify timeout/error, retrying...", e);
+                    return verifyLiffUser(profile, retryCount + 1);
+                }
                 hideGlobalLoading();
                 console.error("Verify Error:", e);
-                Swal.fire('ข้อผิดพลาด', 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ตรวจสอบสิทธิ์ได้', 'error');
+                const fb = document.getElementById('fallback-ui');
+                if (fb) {
+                    fb.classList.remove('hidden');
+                    setTimeout(() => fb.classList.remove('opacity-0'), 50);
+                } else {
+                    Swal.fire('ข้อผิดพลาด', 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ตรวจสอบสิทธิ์ได้ กรุณาลองใหม่อีกครั้ง', 'error');
+                }
             }
         }
 
