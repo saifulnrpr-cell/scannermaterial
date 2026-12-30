@@ -23,7 +23,6 @@
 
     <!-- 🟢 Header แสดงชื่อผู้ใช้งานจาก LINE -->
     <div id="main-header" class="px-5 py-4 bg-white/90 backdrop-blur-xl flex justify-between items-center shrink-0 z-10 border-b border-slate-100 shadow-sm transition-colors duration-300">
-        <!-- เพิ่ม onclick="openHeaderMenu()" ตรงนี้ -->
         <div class="flex items-center gap-3 cursor-pointer active:scale-95 transition-transform" onclick="openHeaderMenu()">
             <div id="header-icon-bg" class="w-10 h-10 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-blue-500/30 transition-colors duration-300">
                 <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" /></svg>
@@ -117,7 +116,6 @@
             </button>
         </div>
 
-        <!-- 🟢 เมนูสลับโหมดสแกน (Normal / Continuous) -->
         <div class="px-5 mt-2 flex justify-center">
             <div class="bg-slate-800 p-1.5 rounded-xl flex items-center gap-1 shadow-inner w-full max-w-sm relative">
                 <button id="btn-scan-normal" onclick="setScanMode('normal')" class="flex-1 py-2 rounded-lg text-[11px] font-bold bg-blue-500 text-white shadow-sm transition-all focus:outline-none tracking-wide">ระบุจำนวน</button>
@@ -131,7 +129,6 @@
             <div id="reader" class="w-full"></div>
             <p id="scanner-instruction" class="text-slate-400 text-sm mt-6 text-center">หันกล้องไปที่บาร์โค้ดเพื่อค้นหาและเลือกจำนวน</p>
             
-            <!-- 🟢 แจ้งเตือนแบบ Toast ลอยขึ้นมาเวลาสแกนรัว -->
             <div id="scan-toast" class="absolute bottom-10 left-1/2 -translate-x-1/2 bg-emerald-500/90 backdrop-blur-md text-white px-6 py-3 rounded-full shadow-[0_10px_30px_rgba(0,0,0,0.3)] text-sm font-bold flex items-center gap-2 transform translate-y-10 opacity-0 transition-all duration-300 pointer-events-none z-10 whitespace-nowrap border border-white/20">
                 <span id="scan-toast-icon"></span>
                 <span id="scan-toast-text">เพิ่มลงตะกร้าแล้ว</span>
@@ -172,31 +169,87 @@
     </div>
 
     <script>
-       
-        // ==========================================
-        // 🚨 ตั้งค่า URL และ LIFF ID
-        // ==========================================
-        const GAS_URL = "https://script.google.com/macros/s/AKfycbwbr1EudGM8AzYD1w9ah-K-nOxguYNmHWIoIcEK_HpEM9KzZI-WQD2nALGJcpfwv1DUtw/exec"; 
-        const LIFF_ID = "2012505015-MGj5SCil"; // ไอดี LIFF ของคุณ
-        
+        // ====================================================================
+        // ⚙️ ตั้งค่ารองรับหลายหน่วยงานในไฟล์เดียว (ผ่าน ?org=HOSP01 หรือ ?gas=...&liff=...)
+        // ====================================================================
+        const MOBILE_ORG_MAP = {
+            MAIN: {
+                gasUrl: "https://script.google.com/macros/s/AKfycbwbr1EudGM8AzYD1w9ah-K-nOxguYNmHWIoIcEK_HpEM9KzZI-WQD2nALGJcpfwv1DUtw/exec",
+                liffId: "2012505015-MGj5SCil"
+            }
+            // ตัวอย่างเพิ่มลูกค้าเจ้าใหม่ (ใส่ Endpoint ใน LINE LIFF เป็น https://yourname.github.io/pos/?org=HOSP01):
+            // HOSP01: {
+            //     gasUrl: "https://script.google.com/macros/s/XXXXXXXXX/exec",
+            //     liffId: "2012505015-XXXXXXXX"
+            // }
+        };
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const activeOrgKey = (urlParams.get('org') || 'MAIN').trim().toUpperCase();
+        const orgCfg = MOBILE_ORG_MAP[activeOrgKey] || MOBILE_ORG_MAP.MAIN;
+
+        const GAS_URL = urlParams.get('gas') || orgCfg.gasUrl;
+        const LIFF_ID = urlParams.get('liff') || orgCfg.liffId;
+
         let matStockData = [];
         let posCart = [];
-        let html5QrcodeScanner;
         let posSearchTerm = '';
         let posCategory = 'all';
         let scanCooldown = false;
-        
-        let userRealName = ""; 
-        let userAccessRight = ""; // 🟢 ประกาศตัวแปรเก็บสิทธิ์ที่ระดับโกลบอล
-        let isAdminMode = false;  
-        let scannerMode = 'dispense'; 
-        let editTargetItem = null; 
+
+        let currentLiffUserId = ""; // 🔐 เก็บ LINE User ID เพื่อใช้ยืนยันสิทธิ์แอดมินฝั่ง Server (ไม่ฝังรหัส 13 หลักในหน้าเว็บ!)
+        let userRealName = "";
+        let userAccessRight = "";
+        let isAdminMode = false;
+        let scannerMode = 'dispense';
+        let editTargetItem = null;
 
         const beepSound = new Audio("https://actions.google.com/sounds/v1/alarms/beep_short.ogg");
-        let liffTimeoutId; 
 
-        const CACHE_KEY_USER = 'liff_verified_user_v1';
-        const CACHE_EXPIRE_MS = 7 * 24 * 60 * 60 * 1000; // จำการล็อกอินไว้ 7 วัน
+        const CACHE_KEY_USER = 'liff_verified_user_v2_' + activeOrgKey;
+        const CACHE_KEY_CART = 'savedPosCart_' + activeOrgKey;
+        const CACHE_EXPIRE_MS = 7 * 24 * 60 * 60 * 1000;
+
+        // 🔒 แสดงหน้าจอล็อกบนมือถือเมื่อสิทธิ์หมดอายุ / ถูกระงับ
+        window.showMobileLicenseLocked = function(lic, fallbackMsg) {
+            hideGlobalLoading();
+            const info = lic || {};
+            Swal.fire({
+                html: `
+                    <div class="font-prompt text-center pt-2">
+                        <div class="w-16 h-16 rounded-2xl bg-rose-50 text-rose-500 border border-rose-200 flex items-center justify-center mx-auto mb-3 text-3xl shadow-inner">🔒</div>
+                        <h2 class="text-xl font-black text-rose-600 mb-1">สิทธิ์การใช้งานหมดอายุ</h2>
+                        <p class="text-xs font-bold text-slate-500 mb-3">${info.customerName || ''}</p>
+                        <p class="text-sm font-medium text-slate-700 leading-relaxed mb-4">${info.message || fallbackMsg || 'ระบบถูกล็อกชั่วคราว กรุณาติดต่อผู้พัฒนาเพื่อต่ออายุ'}</p>
+                        ${info.contactText ? `<div class="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs font-bold text-slate-600 mb-2">${info.contactText}</div>` : ''}
+                    </div>
+                `,
+                confirmButtonText: '🔄 ตรวจสอบการต่ออายุ',
+                allowOutsideClick: false,
+                buttonsStyling: false,
+                customClass: {
+                    popup: '!rounded-[2rem] p-6 shadow-2xl max-w-sm',
+                    confirmButton: 'w-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-black py-3.5 rounded-2xl shadow-lg mt-3'
+                }
+            }).then(() => {
+                showGlobalLoading('กำลังตรวจสอบสิทธิ์...', 'เชื่อมต่อฐานข้อมูลกลาง LicenseDB');
+                fetch(GAS_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({ action: 'checkLicense', forceRefresh: true })
+                }).then(r => r.json()).then(res => {
+                    hideGlobalLoading();
+                    if (res && res.license && res.license.canWrite) {
+                        Swal.fire({ title: 'ต่ออายุเรียบร้อยแล้ว!', icon: 'success', timer: 1300, showConfirmButton: false }).then(() => location.reload());
+                    } else {
+                        showMobileLicenseLocked(res && res.license ? res.license : info, fallbackMsg);
+                    }
+                }).catch(() => {
+                    hideGlobalLoading();
+                    showMobileLicenseLocked(info, fallbackMsg);
+                });
+            });
+        };
 
         window.manualLiffLogin = function() {
             localStorage.removeItem(CACHE_KEY_USER);
@@ -216,8 +269,9 @@
         };
 
         function applyLoggedInUserUI(userObj) {
+            currentLiffUserId = userObj.userId || '';
             userRealName = userObj.name;
-            userAccessRight = userObj.access || '';
+            userAccessRight = String(userObj.access || '').toLowerCase();
             document.getElementById('pos-ref').value = userRealName;
 
             let picUrl = userObj.pictureUrl || ('https://ui-avatars.com/api/?name=' + encodeURIComponent(userObj.displayName || userRealName) + '&background=dbeafe&color=1e40af&size=128&rounded=true&bold=true');
@@ -232,15 +286,14 @@
             let ts = new Date();
             document.getElementById('pos-date').value = ts.getFullYear() + "-" + String(ts.getMonth() + 1).padStart(2, '0') + "-" + String(ts.getDate()).padStart(2, '0');
 
-            // 🟢 1. เช็ก Cache ในเครื่องก่อน ถ้าเคยยืนยันตัวตนแล้วและยังไม่หมดอายุ ให้เข้าใช้งานทันที
+            // 🟢 1. เช็ก Cache ในเครื่องก่อน ถ้าเคยยืนยันตัวตนแล้วและมี userId ครบ ให้เข้าใช้งานทันที (และฝั่ง Server จะตรวจวันหมดอายุใน fetchMaterialOnly อัตโนมัติ)
             try {
                 const cachedStr = localStorage.getItem(CACHE_KEY_USER);
                 if (cachedStr) {
                     const cached = JSON.parse(cachedStr);
-                    if (cached && cached.name && cached.savedAt && (Date.now() - cached.savedAt < CACHE_EXPIRE_MS)) {
+                    if (cached && cached.name && cached.userId && cached.savedAt && (Date.now() - cached.savedAt < CACHE_EXPIRE_MS)) {
                         applyLoggedInUserUI(cached);
                         fetchStockData();
-                        // อุ่นเครื่อง LIFF เบื้องหลังเพื่อให้ปุ่ม liff.closeWindow() ทำงานได้ปกติ
                         liff.init({ liffId: LIFF_ID }).catch(() => {});
                         return;
                     }
@@ -254,7 +307,6 @@
 
             try {
                 await liff.init({ liffId: LIFF_ID });
-
                 if (liff.isLoggedIn()) {
                     await processLiffLogin();
                 } else {
@@ -286,16 +338,14 @@
                     icon: 'warning',
                     confirmButtonText: 'ลองใหม่',
                     confirmButtonColor: '#3b82f6'
-                }).then(() => {
-                    location.reload();
-                });
+                }).then(() => { location.reload(); });
             }
         }
 
         async function verifyLiffUser(profile, retryCount = 0) {
             try {
                 const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 25000); // ขยายเวลาเป็น 25 วินาที กัน GAS Cold Start
+                const timeoutId = setTimeout(() => controller.abort(), 25000);
 
                 const response = await fetch(GAS_URL, {
                     method: 'POST',
@@ -307,6 +357,10 @@
                 clearTimeout(timeoutId);
                 const res = await response.json();
 
+                if (res.status === 'license_locked') {
+                    return showMobileLicenseLocked(res.license, res.message);
+                }
+
                 if (res.status === 'success') {
                     const userObj = {
                         userId: profile.userId,
@@ -317,7 +371,6 @@
                         savedAt: Date.now()
                     };
 
-                    // 🟢 บันทึกสิทธิ์ลงเครื่องไว้ใช้ครั้งถัดไป
                     localStorage.setItem(CACHE_KEY_USER, JSON.stringify(userObj));
                     applyLoggedInUserUI(userObj);
                     hideGlobalLoading();
@@ -358,21 +411,16 @@
                             popup: '!rounded-[2.5rem] p-6 md:p-8 shadow-2xl border-t-8 border-blue-500',
                             confirmButton: 'w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black py-3.5 rounded-2xl shadow-lg shadow-blue-500/30 transition-all mt-6 text-base'
                         }
-                    }).then(() => {
-                        fetchStockData();
-                    });
+                    }).then(() => { fetchStockData(); });
 
                 } else if (res.status === 'pending_approval') {
                     hideGlobalLoading();
                     Swal.fire({
                         title: '<span class="text-xl font-black text-amber-500">รอการอนุมัติ</span>',
                         html: '<p class="text-slate-600 font-prompt text-sm mt-2">บัญชีของคุณลงทะเบียนเรียบร้อยแล้ว<br>แต่ยังไม่ได้รับการเปิดสิทธิ์จากผู้ดูแลระบบ<br><br><span class="text-xs text-rose-500 font-bold bg-rose-50 px-3 py-1.5 rounded-lg border border-rose-100 shadow-sm">*โปรดแจ้งแอดมินให้เปลี่ยนสถานะเป็น "ปกติ"</span></p>',
-                        icon: 'info',
-                        allowOutsideClick: false,
-                        showConfirmButton: false,
+                        icon: 'info', allowOutsideClick: false, showConfirmButton: false,
                         customClass: { popup: '!rounded-[2rem] shadow-2xl' }
                     });
-
                 } else if (res.status === 'not_found') {
                     hideGlobalLoading();
                     promptUserRegistration(profile);
@@ -381,13 +429,10 @@
                     Swal.fire({ title: 'ไม่อนุญาต', text: res.message, icon: 'error', allowOutsideClick: false, showConfirmButton: false, customClass: { popup: '!rounded-[2rem]' } });
                 }
             } catch (e) {
-                // 🟢 ถ้าเชื่อมต่อล้มเหลวหรือ Timeout ให้ลองใหม่อัตโนมัติ 1 ครั้งก่อนแจ้งเตือน
                 if (retryCount < 1) {
-                    console.warn("Verify timeout/error, retrying...", e);
                     return verifyLiffUser(profile, retryCount + 1);
                 }
                 hideGlobalLoading();
-                console.error("Verify Error:", e);
                 const fb = document.getElementById('fallback-ui');
                 if (fb) {
                     fb.classList.remove('hidden');
@@ -423,13 +468,15 @@
             }).then(result => {
                 if (result.isConfirmed) {
                     showGlobalLoading('กำลังลงทะเบียน...', 'บันทึกข้อมูลและสร้างสิทธิ์เข้าใช้งาน');
-                    
                     fetch(GAS_URL, {
                         method: 'POST',
                         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                         body: JSON.stringify({ action: 'registerLiffUser', userId: profile.userId, lineName: profile.displayName, realName: result.value })
                     }).then(r => r.json()).then(regRes => {
                         hideGlobalLoading();
+                        if (regRes.status === 'license_locked') {
+                            return showMobileLicenseLocked(regRes.license, regRes.message);
+                        }
                         if (regRes.status === 'pending_approval') {
                             if ('speechSynthesis' in window) {
                                 let speech = new SpeechSynthesisUtterance("ลงทะเบียนสำเร็จ รอแอดมินอนุมัติคำขอ สักครู่นะคะ");
@@ -444,23 +491,27 @@
                         } else {
                             Swal.fire('เกิดข้อผิดพลาด', regRes.message, 'error');
                         }
-                    }).catch(err => {
+                    }).catch(() => {
                         hideGlobalLoading();
                         Swal.fire('ข้อผิดพลาด', 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้', 'error');
                     });
                 }
             });
         }
+
         function fetchStockData() {
             showGlobalLoading('กำลังดึงข้อมูลวัสดุ...', 'ดึงข้อมูลคลังจากฐานข้อมูล');
-            fetch(GAS_URL, { 
-                method: 'POST', 
+            fetch(GAS_URL, {
+                method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({ action: 'fetchMaterialOnly' }) 
+                body: JSON.stringify({ action: 'fetchMaterialOnly' })
             })
             .then(r => r.json())
             .then(result => {
-                hideGlobalLoading(); 
+                hideGlobalLoading();
+                if (result && result.status === 'license_locked') {
+                    return showMobileLicenseLocked(result.license, result.message);
+                }
                 if (result.status === 'success') {
                     matStockData = result.matStockData || [];
                     matStockData.forEach((row, idx) => { row.originalIndex = idx + 1; });
@@ -468,58 +519,44 @@
                     let cats = [...new Set(matStockData.map(r => String(r[4]||'').trim()).filter(c => c))].sort();
                     document.getElementById('pos-cat').innerHTML = '<option value="all">ทั้งหมด</option>' + cats.map(c => `<option value="${c}">${c}</option>`).join('');
 
-                    // 🟢 ระบบกู้คืนตะกร้าที่ค้างอยู่ (Cross-check กับสต๊อกล่าสุด)
                     try {
-                        let saved = localStorage.getItem('savedPosCart');
+                        let saved = localStorage.getItem(CACHE_KEY_CART);
                         if (saved) {
                             let parsedCart = JSON.parse(saved);
                             let validCart = [];
                             let hasChanges = false;
-
                             parsedCart.forEach(cartItem => {
-                                // เช็คว่าในฐานข้อมูลล่าสุดยังมีของชิ้นนี้อยู่ไหม อิงจากรหัสวัสดุ (Code)
                                 let stockItem = matStockData.find(r => r[0] === cartItem.code);
                                 if (stockItem) {
                                     let maxStock = parseFloat(stockItem[5]) || 0;
                                     if (maxStock > 0) {
-                                        // ปรับจำนวนลงหากสต๊อกจริงเหลือน้อยกว่าที่เคยหยิบไว้
-                                        if (cartItem.qty > maxStock) {
-                                            cartItem.qty = maxStock;
-                                            hasChanges = true;
-                                        }
-                                        cartItem.maxQty = maxStock; // อัปเดต max ใหม่
-                                        cartItem.index = stockItem.originalIndex; // อัปเดต Index ป้องกันบัคถ้าตารางสลับบรรทัด
+                                        if (cartItem.qty > maxStock) { cartItem.qty = maxStock; hasChanges = true; }
+                                        cartItem.maxQty = maxStock;
+                                        cartItem.index = stockItem.originalIndex;
                                         validCart.push(cartItem);
-                                    } else {
-                                        hasChanges = true; // ของชิ้นนี้หมดสต๊อกไปแล้ว
-                                    }
-                                } else {
-                                    hasChanges = true; // ไม่มีรหัสสินค้านี้ในระบบแล้ว
-                                }
+                                    } else { hasChanges = true; }
+                                } else { hasChanges = true; }
                             });
-
                             posCart = validCart;
-                            saveCartToLocal(); // บันทึกข้อมูลตะกร้าที่ผ่านการตรวจสอบแล้วกลับไปใหม่
-                            
-                            // โชว์แจ้งเตือนถ้ามีของในตะกร้าที่ถูกกู้คืน
+                            saveCartToLocal();
                             if (posCart.length > 0) {
                                 setTimeout(() => {
                                     if (hasChanges) {
                                         Swal.fire({ title: 'กู้คืนตะกร้าแล้ว', text: 'ระบบดึงรายการที่คุณเลือกค้างไว้กลับมา (มีการปรับลดจำนวนตามสต๊อกล่าสุด)', icon: 'info', customClass:{popup:'!rounded-[2rem] font-prompt'} });
-                                    } else {
-                                        if(typeof showScannerToast === 'function') showScannerToast('กู้คืนตะกร้าที่ค้างอยู่สำเร็จ', 'success');
+                                    } else if (typeof showScannerToast === 'function') {
+                                        showScannerToast('กู้คืนตะกร้าที่ค้างอยู่สำเร็จ', 'success');
                                     }
                                 }, 500);
                             }
                         }
                     } catch(e) {
-                        localStorage.removeItem('savedPosCart');
+                        localStorage.removeItem(CACHE_KEY_CART);
                     }
 
                     renderPOSProducts();
                     renderPOSCart();
                 }
-            }).catch(e => {
+            }).catch(() => {
                 hideGlobalLoading();
                 Swal.fire({ title:'เกิดข้อผิดพลาด', text: 'ไม่สามารถดึงข้อมูลคลังได้', icon:'error', customClass:{popup:'!rounded-[2rem] font-prompt'} });
             });
@@ -546,9 +583,6 @@
             return { border: 'from-indigo-400 to-blue-500', text: 'text-indigo-600', badge: 'from-indigo-400 to-blue-500' };
         };
 
-        // ==========================================
-        // 🟢 เรนเดอร์รายการสินค้า
-        // ==========================================
         window.renderPOSProducts = function() {
             let container = document.getElementById('pos-product-grid');
             if(!matStockData || !matStockData.length) return;
@@ -558,11 +592,9 @@
 
             let filtered = matStockData.filter(row => {
                 let qty = parseFloat(row[5]) || 0;
-                if (!isAdminMode && qty <= 0) return false; 
-                
+                if (!isAdminMode && qty <= 0) return false;
                 let matchSearch = searchVal === '' || (row[1]||'').toLowerCase().includes(searchVal) || (row[2]||'').toLowerCase().includes(searchVal);
                 let matchCat = catVal === 'all' || (row[4]||'') === catVal;
-                
                 return matchSearch && matchCat;
             });
 
@@ -579,7 +611,6 @@
                 let theme = getCategoryTheme(cat);
                 let imgs = []; try { imgs = JSON.parse(row[11] || '[]'); } catch(e){}
                 let imgUrl = imgs.length > 0 ? 'https://drive.google.com/thumbnail?id=' + imgs[0] + '&sz=w300' : '';
-                
                 let imgTag = imgUrl ? `<img src="${imgUrl}" class="w-full h-full object-contain p-1 mix-blend-multiply">` : `<div class="w-full h-full flex items-center justify-center text-slate-300"><svg class="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg></div>`;
 
                 let inCart = posCart.find(c => c.index === row.originalIndex);
@@ -587,15 +618,12 @@
                 let remain = qty - cartQty;
                 let isDisable = remain <= 0;
 
-                // 🟢 สร้างจุดสีเขียว/แดง สำหรับโหมดแอดมิน
                 let adminDotHtml = '';
                 if (isAdminMode) {
-                    isDisable = false; 
-                    if (barcode && barcode !== '-') {
-                        adminDotHtml = '<span class="absolute top-2 left-2 w-3.5 h-3.5 bg-emerald-500 rounded-full border-2 border-white shadow-md z-20" title="มีบาร์โค้ดแล้ว"></span>';
-                    } else {
-                        adminDotHtml = '<span class="absolute top-2 left-2 w-3.5 h-3.5 bg-rose-500 animate-pulse rounded-full border-2 border-white shadow-md z-20" title="ยังไม่มีบาร์โค้ด"></span>';
-                    }
+                    isDisable = false;
+                    adminDotHtml = (barcode && barcode !== '-')
+                        ? '<span class="absolute top-2 left-2 w-3.5 h-3.5 bg-emerald-500 rounded-full border-2 border-white shadow-md z-20" title="มีบาร์โค้ดแล้ว"></span>'
+                        : '<span class="absolute top-2 left-2 w-3.5 h-3.5 bg-rose-500 animate-pulse rounded-full border-2 border-white shadow-md z-20" title="ยังไม่มีบาร์โค้ด"></span>';
                 }
 
                 let safeName = name.replace(/'/g, "\\'").replace(/"/g, '&quot;');
@@ -622,26 +650,20 @@
                 </div>`;
             });
             container.innerHTML = html;
-        }
+        };
 
-        // ==========================================
-        // 🟢 ระบบจัดการตะกร้า และ Auto-Save (LocalStorage)
-        // ==========================================
         window.saveCartToLocal = function() {
-            localStorage.setItem('savedPosCart', JSON.stringify(posCart));
+            localStorage.setItem(CACHE_KEY_CART, JSON.stringify(posCart));
         };
 
         window.addToCart = function(index, code, barcode, name, maxQty, unit, price) {
             let existing = posCart.find(c => c.index === index);
-            if (existing) {
-                if (existing.qty < maxQty) existing.qty++;
-            } else {
-                posCart.push({ index, code, barcode, name, maxQty, qty: 1, unit, price });
-            }
-            saveCartToLocal(); // 🟢 บันทึกตะกร้าลงเครื่อง
+            if (existing) { if (existing.qty < maxQty) existing.qty++; }
+            else { posCart.push({ index, code, barcode, name, maxQty, qty: 1, unit, price }); }
+            saveCartToLocal();
             renderPOSCart();
             renderPOSProducts();
-        }
+        };
 
         window.updateCartQty = function(cartIdx, delta) {
             let item = posCart[cartIdx];
@@ -649,19 +671,19 @@
             item.qty += delta;
             if (item.qty <= 0) posCart.splice(cartIdx, 1);
             else if (item.qty > item.maxQty) item.qty = item.maxQty;
-            saveCartToLocal(); // 🟢 บันทึกตะกร้าลงเครื่อง
-            renderPOSCart();
-            renderPOSProducts();
-            if(posCart.length === 0) toggleCartModal(false); 
-        }
-
-        window.removeFromCart = function(cartIdx) {
-            posCart.splice(cartIdx, 1);
-            saveCartToLocal(); // 🟢 บันทึกตะกร้าลงเครื่อง
+            saveCartToLocal();
             renderPOSCart();
             renderPOSProducts();
             if(posCart.length === 0) toggleCartModal(false);
-        }
+        };
+
+        window.removeFromCart = function(cartIdx) {
+            posCart.splice(cartIdx, 1);
+            saveCartToLocal();
+            renderPOSCart();
+            renderPOSProducts();
+            if(posCart.length === 0) toggleCartModal(false);
+        };
 
         window.addToCartBulk = function(index, code, barcode, name, maxQty, unit, price, addQty) {
             let existing = posCart.find(c => c.index === index);
@@ -671,27 +693,26 @@
             } else {
                 posCart.push({ index, code, barcode, name, maxQty, qty: addQty, unit, price });
             }
-            saveCartToLocal(); // 🟢 บันทึกตะกร้าลงเครื่อง
+            saveCartToLocal();
             renderPOSCart();
             renderPOSProducts();
-        }
+        };
 
         window.renderPOSCart = function() {
             let container = document.getElementById('pos-cart-items');
             let mainBtn = document.getElementById('floating-cart-btn');
             let mainBadge = document.getElementById('floating-cart-badge');
-            
             document.getElementById('modal-cart-count').innerText = posCart.length + " รายการ";
 
             if (posCart.length === 0) {
                 container.innerHTML = '<div class="py-10 text-center text-slate-400 font-bold">ตะกร้าว่างเปล่า</div>';
                 mainBtn.className = "w-16 h-16 bg-white border-2 border-slate-100 text-slate-400 rounded-full shadow-[0_10px_25px_rgba(0,0,0,0.1)] flex items-center justify-center relative transition-all duration-300 focus:outline-none";
-                mainBadge.classList.replace('scale-100', 'scale-0'); 
+                mainBadge.classList.replace('scale-100', 'scale-0');
                 return;
             }
 
             mainBtn.className = "w-16 h-16 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-full shadow-[0_10px_25px_rgba(37,99,235,0.4)] flex items-center justify-center relative transition-all duration-300 focus:outline-none active:scale-90 hover:-translate-y-1";
-            mainBadge.classList.replace('scale-0', 'scale-100'); 
+            mainBadge.classList.replace('scale-0', 'scale-100');
             mainBadge.innerText = posCart.length;
 
             let html = '';
@@ -705,9 +726,7 @@
                     <div class="flex flex-col items-end gap-1 shrink-0">
                         <div class="flex items-center bg-slate-50 border border-slate-100 rounded-full p-0.5">
                             <button onclick="updateCartQty(${idx}, -1)" class="w-6 h-6 flex items-center justify-center rounded-full bg-white text-slate-500 shadow-sm active:bg-rose-50 focus:outline-none"><svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M20 12H4"/></svg></button>
-                            <div class="flex items-baseline gap-1 w-10 justify-center">
-                                <span class="text-xs font-black text-slate-800 tabular-nums">${item.qty}</span>
-                            </div>
+                            <div class="flex items-baseline gap-1 w-10 justify-center"><span class="text-xs font-black text-slate-800 tabular-nums">${item.qty}</span></div>
                             <button onclick="updateCartQty(${idx}, 1)" class="w-6 h-6 flex items-center justify-center rounded-full bg-white text-blue-600 shadow-sm active:bg-blue-50 focus:outline-none"><svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M12 4v16m8-8H4"/></svg></button>
                         </div>
                         <span class="text-[9px] font-bold text-slate-400 mr-1">${item.unit}</span>
@@ -716,13 +735,13 @@
                 </div>`;
             });
             container.innerHTML = html;
-        }
+        };
 
         // ==========================================
-        // 🟢 ระบบจัดการกล้อง โหมดสแกนรัว และ ระบบกล้องประสิทธิภาพสูง (อัปเดตใหม่)
+        // 🟢 ระบบกล้องสแกนบาร์โค้ดประสิทธิภาพสูง
         // ==========================================
         let isContinuousScanMode = false;
-        let html5Qrcode = null; // เปลี่ยนมาใช้ Core API แทน UI Wrapper
+        let html5Qrcode = null;
         let isScannerRunning = false;
 
         window.setScanMode = function(mode) {
@@ -730,7 +749,6 @@
             const btnNormal = document.getElementById('btn-scan-normal');
             const btnCont = document.getElementById('btn-scan-continuous');
             const instruction = document.getElementById('scanner-instruction');
-            
             if (isContinuousScanMode) {
                 btnNormal.className = "flex-1 py-2 rounded-lg text-[11px] font-bold bg-transparent text-slate-400 hover:text-white transition-all focus:outline-none tracking-wide";
                 btnCont.className = "flex-1 py-2 rounded-lg text-[11px] font-bold bg-emerald-500 text-white shadow-sm transition-all focus:outline-none flex items-center justify-center gap-1 tracking-wide";
@@ -740,30 +758,27 @@
                 btnCont.className = "flex-1 py-2 rounded-lg text-[11px] font-bold bg-transparent text-slate-400 hover:text-white transition-all focus:outline-none flex items-center justify-center gap-1 tracking-wide";
                 if(isScannerRunning) instruction.innerText = "หันกล้องไปที่บาร์โค้ดเพื่อค้นหาและเลือกจำนวน";
             }
-        }
+        };
 
         window.showScannerToast = function(msg, type = 'success') {
             const toast = document.getElementById('scan-toast');
             const textEl = document.getElementById('scan-toast-text');
             const iconEl = document.getElementById('scan-toast-icon');
             if(!toast || !textEl) return;
-            
             textEl.innerText = msg;
             if(type === 'error') {
-                toast.classList.replace('bg-emerald-500/90', 'bg-rose-500/90');
-                if(!toast.classList.contains('bg-rose-500/90')) toast.classList.add('bg-rose-500/90');
+                toast.classList.remove('bg-emerald-500/90');
+                toast.classList.add('bg-rose-500/90');
                 iconEl.innerHTML = '<svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M6 18L18 6M6 6l12 12"/></svg>';
             } else {
                 toast.classList.remove('bg-rose-500/90');
                 toast.classList.add('bg-emerald-500/90');
                 iconEl.innerHTML = '<svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg>';
             }
-
             toast.classList.remove('translate-y-10', 'opacity-0');
             setTimeout(() => { toast.classList.add('translate-y-10', 'opacity-0'); }, 1500);
-        }
+        };
 
-        // 🟢 ฟังก์ชันอุ่นเครื่องกล้อง (นำเทคนิคจากเว็บสแกนของคุณมาใช้)
         async function warmUpCamera() {
             try {
                 const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
@@ -772,51 +787,33 @@
                 const deviceId = settings.deviceId || '';
                 stream.getTracks().forEach(t => t.stop());
                 return deviceId;
-            } catch(e) {
-                return ''; 
-            }
+            } catch(e) { return ''; }
         }
 
         async function openScanner() {
             document.getElementById('scanner-overlay').classList.remove('hidden');
             const instruction = document.getElementById('scanner-instruction');
             instruction.innerHTML = '<span class="text-blue-400 animate-pulse font-bold">กำลังเตรียมกล้องและปรับโฟกัส...</span>';
-            
-            if (!html5Qrcode) {
-                html5Qrcode = new Html5Qrcode("reader"); // ใช้ Core API เพื่อความเสถียร
-            }
-            
+            if (!html5Qrcode) html5Qrcode = new Html5Qrcode("reader");
             if (isScannerRunning) {
                 try { await html5Qrcode.stop(); } catch(e){}
                 isScannerRunning = false;
             }
-
             const config = {
-                fps: 15,
-                qrbox: { width: 280, height: 100 },
-                aspectRatio: 1.777778, // ล็อกสัดส่วน 16:9 ไม่ให้ภาพเบี้ยว
-                disableFlip: true,
+                fps: 15, qrbox: { width: 280, height: 100 }, aspectRatio: 1.777778, disableFlip: true,
                 formatsToSupport: [
                     Html5QrcodeSupportedFormats.CODE_128, Html5QrcodeSupportedFormats.EAN_13,
                     Html5QrcodeSupportedFormats.EAN_8, Html5QrcodeSupportedFormats.UPC_A, Html5QrcodeSupportedFormats.QR_CODE
                 ],
-                experimentalFeatures: { useBarCodeDetectorIfSupported: true } // ดึงพลังฮาร์ดแวร์มือถือมาช่วยสแกน
+                experimentalFeatures: { useBarCodeDetectorIfSupported: true }
             };
-
             try {
                 let deviceId = await warmUpCamera();
-                if (deviceId) {
-                    await html5Qrcode.start(deviceId, config, onScanSuccess, () => {});
-                } else {
-                    await html5Qrcode.start({ facingMode: 'environment' }, config, onScanSuccess, () => {});
-                }
+                if (deviceId) await html5Qrcode.start(deviceId, config, onScanSuccess, () => {});
+                else await html5Qrcode.start({ facingMode: 'environment' }, config, onScanSuccess, () => {});
                 isScannerRunning = true;
-                setScanMode(isContinuousScanMode ? 'continuous' : 'normal'); // อัปเดตข้อความเมื่อกล้องพร้อม
-                
+                setScanMode(isContinuousScanMode ? 'continuous' : 'normal');
             } catch (err) {
-                console.warn("เปิดกล้องปกติไม่สำเร็จ กำลังค้นหากล้องหลังสำรอง...", err);
-                
-                // 🟢 ระบบ Fallback: หากเปิดกล้องปกติไม่ผ่าน จะวนลูปหากล้องหลังทั้งหมด (เทคนิคจากไฟล์ของคุณ)
                 try {
                     const cameras = await Html5Qrcode.getCameras();
                     if (cameras && cameras.length > 0) {
@@ -824,9 +821,7 @@
                         await html5Qrcode.start(preferred.id, config, onScanSuccess, () => {});
                         isScannerRunning = true;
                         setScanMode(isContinuousScanMode ? 'continuous' : 'normal');
-                    } else {
-                        throw new Error("ไม่พบกล้อง");
-                    }
+                    } else { throw new Error("ไม่พบกล้อง"); }
                 } catch (fallbackErr) {
                     instruction.innerHTML = '<span class="text-rose-500 font-bold">ไม่สามารถเปิดกล้องได้ กรุณาตรวจสอบสิทธิ์</span>';
                     Swal.fire('ข้อผิดพลาด', 'เบราว์เซอร์ไม่สามารถเข้าถึงกล้องได้ กรุณาอนุญาตให้เว็บนี้ใช้งานกล้องครับ', 'error');
@@ -846,74 +841,51 @@
         function onScanSuccess(decodedText) {
             if (scannerMode === 'admin_edit') {
                 beepSound.play().catch(e=>{});
-                if (navigator.vibrate) navigator.vibrate([100]); 
+                if (navigator.vibrate) navigator.vibrate([100]);
                 closeScanner();
                 let newBarcode = decodedText.trim();
-                
                 let duplicate = matStockData.find(r => r[1] === newBarcode && r.originalIndex !== editTargetItem);
                 if (duplicate) {
                     Swal.fire({
-                        title: 'บาร์โค้ดซ้ำ!', 
-                        html: 'บาร์โค้ดนี้ถูกใช้งานโดยรายการ<br><b class="text-rose-500">"' + duplicate[2] + '"</b> แล้ว', 
-                        icon: 'error', 
-                        customClass: { popup: '!rounded-[2rem] font-prompt' }
+                        title: 'บาร์โค้ดซ้ำ!',
+                        html: 'บาร์โค้ดนี้ถูกใช้งานโดยรายการ<br><b class="text-rose-500">"' + duplicate[2] + '"</b> แล้ว',
+                        icon: 'error', customClass: { popup: '!rounded-[2rem] font-prompt' }
                     });
                     scannerMode = 'dispense';
                     return;
                 }
-                
                 openBarcodeEditor(editTargetItem);
                 setTimeout(() => { document.getElementById('admin-barcode-input').value = newBarcode; }, 100);
-                scannerMode = 'dispense'; 
-
+                scannerMode = 'dispense';
             } else {
-                if (scanCooldown) return; 
+                if (scanCooldown) return;
                 scanCooldown = true;
-                
                 let barcode = decodedText.trim().toLowerCase();
                 let foundItem = matStockData.find(r => (r[1]||'').toLowerCase() === barcode || (r[0]||'').toLowerCase() === barcode);
-                
                 if (foundItem) {
                     beepSound.play().catch(e=>{});
-                    if (navigator.vibrate) navigator.vibrate([100]); 
-                    
+                    if (navigator.vibrate) navigator.vibrate([100]);
                     let existingInCart = posCart.find(c => c.index === foundItem.originalIndex);
                     let cartQty = existingInCart ? existingInCart.qty : 0;
                     let max = parseFloat(foundItem[5]) || 0;
                     let remain = max - cartQty;
-
                     if(remain <= 0) {
-                        if (navigator.vibrate) navigator.vibrate([200, 100, 200]); 
-                        if (html5Qrcode) html5Qrcode.pause(true); 
-                        
+                        if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+                        if (html5Qrcode) html5Qrcode.pause(true);
                         Swal.fire({
-                            title: 'สต๊อกหมด!', 
-                            text: 'ไม่สามารถเบิกวัสดุ "' + foundItem[2] + '" เพิ่มได้แล้ว', 
-                            icon: 'error',
-                            confirmButtonText: 'รับทราบ', 
-                            customClass: { popup: '!rounded-[2rem] font-prompt' }
-                        }).then(() => {
-                            scanCooldown = false;
-                            if (html5Qrcode) html5Qrcode.resume(); 
-                        });
+                            title: 'สต๊อกหมด!', text: 'ไม่สามารถเบิกวัสดุ "' + foundItem[2] + '" เพิ่มได้แล้ว',
+                            icon: 'error', confirmButtonText: 'รับทราบ', customClass: { popup: '!rounded-[2rem] font-prompt' }
+                        }).then(() => { scanCooldown = false; if (html5Qrcode) html5Qrcode.resume(); });
                         return;
                     }
-
                     if (isContinuousScanMode) {
                         addToCartBulk(foundItem.originalIndex, foundItem[0], foundItem[1], foundItem[2], max, foundItem[6], parseFloat(foundItem[7]), 1);
-                        
                         let updatedItem = posCart.find(c => c.index === foundItem.originalIndex);
                         showScannerToast(`เพิ่ม ${foundItem[2]} (${updatedItem.qty} ${foundItem[6]||''})`, 'success');
-                        
                         if (html5Qrcode) html5Qrcode.pause(true);
-                        setTimeout(() => { 
-                            scanCooldown = false; 
-                            if (html5Qrcode) html5Qrcode.resume(); 
-                        }, 1200); 
-
+                        setTimeout(() => { scanCooldown = false; if (html5Qrcode) html5Qrcode.resume(); }, 1200);
                     } else {
                         if (html5Qrcode) html5Qrcode.pause(true);
-
                         Swal.fire({
                             title: '<span class="text-xl font-black">พบวัสดุในคลัง</span>',
                             html: `
@@ -926,10 +898,8 @@
                                         <input type="number" id="scan-qty-input" value="1" min="1" max="${remain}" class="w-16 bg-transparent text-center text-3xl font-black text-slate-800 outline-none" readonly>
                                         <button type="button" onclick="adjustScanQty(1, ${remain})" class="w-12 h-12 bg-white rounded-full shadow-sm text-blue-600 font-bold text-2xl flex items-center justify-center active:scale-95 focus:outline-none">+</button>
                                     </div>
-                                </div>
-                            `,
-                            showDenyButton: true,
-                            showCancelButton: true,
+                                </div>`,
+                            showDenyButton: true, showCancelButton: true,
                             confirmButtonText: 'หยิบใส่ตะกร้า (กลับหน้าหลัก)',
                             denyButtonText: 'หยิบใส่ตะกร้า (สแกนต่อ)',
                             cancelButtonText: 'ยกเลิก',
@@ -945,36 +915,23 @@
                             if (result.isConfirmed || result.isDenied) {
                                 let addQty = parseInt(document.getElementById('scan-qty-input').value) || 1;
                                 addToCartBulk(foundItem.originalIndex, foundItem[0], foundItem[1], foundItem[2], max, foundItem[6], parseFloat(foundItem[7]), addQty);
-
-                                if (result.isConfirmed) {
-                                    closeScanner(); 
-                                    scanCooldown = false;
-                                } else if (result.isDenied) {
-                                    scanCooldown = false;
-                                    if (html5Qrcode) html5Qrcode.resume(); 
-                                }
-                            } else {
-                                scanCooldown = false;
-                                if (html5Qrcode) html5Qrcode.resume(); 
-                            }
+                                if (result.isConfirmed) { closeScanner(); scanCooldown = false; }
+                                else { scanCooldown = false; if (html5Qrcode) html5Qrcode.resume(); }
+                            } else { scanCooldown = false; if (html5Qrcode) html5Qrcode.resume(); }
                         });
                     }
                 } else {
                     if (isContinuousScanMode) {
-                        if (navigator.vibrate) navigator.vibrate([150, 100, 150]); 
+                        if (navigator.vibrate) navigator.vibrate([150, 100, 150]);
                         showScannerToast('ไม่พบข้อมูลวัสดุนี้ในคลัง', 'error');
                         setTimeout(() => { scanCooldown = false; }, 1500);
                     } else {
                         if (html5Qrcode) html5Qrcode.pause(true);
                         Swal.fire({
-                            title: '<span class="text-xl font-black text-rose-500">ไม่พบข้อมูล</span>', 
-                            html: '<p class="text-slate-500 font-prompt">บาร์โค้ด <span class="font-bold text-slate-800">"'+ barcode +'"</span> ไม่มีในระบบคลังวัสดุครับ</p>', 
-                            icon: 'warning',
-                            confirmButtonText: 'ลองสแกนอีกครั้ง', confirmButtonColor: '#3b82f6', customClass: { popup: '!rounded-[2rem] font-prompt' }
-                        }).then(() => {
-                            scanCooldown = false;
-                            if (html5Qrcode) html5Qrcode.resume();
-                        });
+                            title: '<span class="text-xl font-black text-rose-500">ไม่พบข้อมูล</span>',
+                            html: '<p class="text-slate-500 font-prompt">บาร์โค้ด <span class="font-bold text-slate-800">"' + barcode + '"</span> ไม่มีในระบบคลังวัสดุครับ</p>',
+                            icon: 'warning', confirmButtonText: 'ลองสแกนอีกครั้ง', confirmButtonColor: '#3b82f6', customClass: { popup: '!rounded-[2rem] font-prompt' }
+                        }).then(() => { scanCooldown = false; if (html5Qrcode) html5Qrcode.resume(); });
                     }
                 }
             }
@@ -986,7 +943,7 @@
             if (val < 1) val = 1;
             if (val > max) val = max;
             input.value = val;
-        }
+        };
 
         let loaderInterval;
         function showGlobalLoading(title = 'LOADING....', desc = '') {
@@ -994,25 +951,22 @@
             const bar = document.getElementById('loader-progress-bar');
             document.getElementById('loader-title').innerText = title;
             document.getElementById('loader-desc').innerText = desc;
-            
             if(loader) {
                 loader.classList.remove('hidden');
-                loader.style.display = 'flex'; 
-                void loader.offsetWidth; 
+                loader.style.display = 'flex';
+                void loader.offsetWidth;
                 loader.classList.remove('opacity-0');
             }
-            
             if(bar) {
                 bar.style.width = '0%';
-                bar.style.transitionDuration = '0ms'; 
+                bar.style.transitionDuration = '0ms';
                 clearInterval(loaderInterval);
                 let progress = 0;
-                
                 setTimeout(() => {
                     bar.style.transitionDuration = '300ms';
                     loaderInterval = setInterval(() => {
                         if(progress < 90) {
-                            progress += Math.random() * 8 + 2; 
+                            progress += Math.random() * 8 + 2;
                             if(progress > 90) progress = 90;
                             bar.style.width = progress + '%';
                         }
@@ -1020,7 +974,7 @@
                 }, 50);
             }
         }
-        
+
         function hideGlobalLoading() {
             const loader = document.getElementById('modern-loader');
             const bar = document.getElementById('loader-progress-bar');
@@ -1032,68 +986,47 @@
         }
 
         window.submitPOS = function() {
-            // 🟢 เพิ่มระบบสั่นตอบสนอง (Haptic Feedback) เมื่อกดปุ่มยืนยันตัดสต๊อก
-            if (navigator.vibrate) navigator.vibrate([100]); 
-            
+            if (navigator.vibrate) navigator.vibrate([100]);
             let ref = document.getElementById('pos-ref').value.trim();
             if(!ref) {
                 Swal.fire({title: 'ข้อมูลไม่ครบ', text: 'ชื่อผู้เบิกจะถูกใส่ให้อัตโนมัติจาก LINE (หากไม่มี โปรดตรวจสอบการล็อกอิน)', icon: 'warning', confirmButtonColor: '#3b82f6', customClass:{popup:'!rounded-[2rem] font-prompt'}});
                 return;
             }
-
             let rawDate = document.getElementById('pos-date').value;
             let finalSaveDate = '';
             if(rawDate) {
-                let dParts = rawDate.split('-'); 
-                let y = parseInt(dParts[0]); if(y < 2500) y += 543; 
+                let dParts = rawDate.split('-');
+                let y = parseInt(dParts[0]); if(y < 2500) y += 543;
                 finalSaveDate = dParts[2] + '/' + dParts[1] + '/' + y;
             }
             let remark = document.getElementById('pos-remark').value.trim();
-
             showGlobalLoading('กำลังบันทึกข้อมูล...', 'ระบบกำลังตัดสต๊อกและอัปเดตฐานข้อมูล');
 
             let payloadData = {
-                date: finalSaveDate,
-                ref: ref,
-                remark: remark,
-                items: posCart.map(c => ({ 
-                    code: c.code, 
-                    barcode: c.barcode, 
-                    name: c.name, 
-                    qty: c.qty, 
-                    unit: c.unit, 
-                    price: c.price 
-                }))
-            };
-
-            let requestBody = {
-                action: 'dispenseMaterial',
-                data: JSON.stringify(payloadData) 
+                date: finalSaveDate, ref: ref, remark: remark,
+                items: posCart.map(c => ({ code: c.code, barcode: c.barcode, name: c.name, qty: c.qty, unit: c.unit, price: c.price }))
             };
 
             fetch(GAS_URL, {
                 method: 'POST',
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify(requestBody)
+                body: JSON.stringify({ action: 'dispenseMaterial', data: JSON.stringify(payloadData) })
             }).then(r => r.json()).then(res => {
                 hideGlobalLoading();
+                if (res && res.status === 'license_locked') {
+                    return showMobileLicenseLocked(res.license, res.message);
+                }
                 if (res.status === 'success') {
-                    
                     if ('speechSynthesis' in window) {
                         let speech = new SpeechSynthesisUtterance("บันทึกรายการเบิกวัสดุสำเร็จค่ะ");
-                        speech.lang = 'th-TH'; 
-                        speech.rate = 1.0;     
-                        speech.pitch = 1.0;    
+                        speech.lang = 'th-TH'; speech.rate = 1.0; speech.pitch = 1.0;
                         window.speechSynthesis.speak(speech);
-                    } else {
-                        beepSound.play().catch(e=>{});
-                    }
-                    if (navigator.vibrate) navigator.vibrate([100, 100, 100]); // สั่นฉลองเมื่อสำเร็จ
+                    } else { beepSound.play().catch(e=>{}); }
+                    if (navigator.vibrate) navigator.vibrate([100, 100, 100]);
 
                     let countdown = 10;
                     let timerInterval;
-
-                    Swal.fire({ 
+                    Swal.fire({
                         html: `
                             <div class="mt-4 font-prompt">
                                 <div class="w-24 h-24 bg-emerald-50 rounded-full flex items-center justify-center mx-auto mb-5 relative shadow-inner">
@@ -1102,15 +1035,11 @@
                                 </div>
                                 <h2 class="text-2xl font-black text-slate-800 mb-2">บันทึกสำเร็จ!</h2>
                                 <p class="text-slate-500 text-sm font-medium mb-5">ระบบกำลังปิดหน้าต่างอัตโนมัติใน <b id="close-countdown" class="text-rose-500 text-lg tabular-nums">10</b> วินาที</p>
-                                
                                 <div class="w-full bg-slate-100 rounded-full h-2 mb-2 overflow-hidden shadow-inner">
                                     <div id="close-progress" class="bg-gradient-to-r from-emerald-400 to-emerald-500 h-2 rounded-full" style="width: 100%; transition: width 1s linear;"></div>
                                 </div>
-                            </div>
-                        `,
-                        showConfirmButton: false, 
-                        allowOutsideClick: false, 
-                        timer: 10000, 
+                            </div>`,
+                        showConfirmButton: false, allowOutsideClick: false, timer: 10000,
                         customClass: { popup: '!rounded-[2.5rem] p-6 shadow-2xl' },
                         didOpen: () => {
                             const countEl = document.getElementById('close-countdown');
@@ -1121,31 +1050,27 @@
                                 if (progEl) progEl.style.width = (countdown * 10) + '%';
                             }, 1000);
                         },
-                        willClose: () => {
-                            clearInterval(timerInterval);
-                        }
+                        willClose: () => { clearInterval(timerInterval); }
                     }).then(() => {
-                        if (liff.isInClient()) {
+                        if (typeof liff !== 'undefined' && liff.isInClient()) {
                             liff.closeWindow();
                         } else {
                             window.close();
                             document.body.innerHTML = `
                                 <div style="display:flex; flex-direction:column; justify-content:center; align-items:center; height:100vh; background-color: #f8fafc; font-family: 'Prompt', sans-serif;">
-                                    <div style="width:80px; height:80px; background:#d1fae5; border-radius:50%; display:flex; align-items:center; justify-content:center; margin-bottom:20px; box-shadow: inset 0 2px 4px 0 rgba(0,0,0,0.06);">
+                                    <div style="width:80px; height:80px; background:#d1fae5; border-radius:50%; display:flex; align-items:center; justify-content:center; margin-bottom:20px;">
                                         <svg style="width:40px; height:40px; color:#10b981;" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg>
                                     </div>
                                     <h2 style="font-size:24px; color:#1e293b; font-weight:900; margin-bottom:10px;">ทำรายการเสร็จสิ้น</h2>
                                     <p style="color:#64748b; font-weight:500;">คุณสามารถกด (X) ปิดหน้าต่างนี้ได้เลยครับ</p>
-                                </div>
-                            `;
+                                </div>`;
                         }
                     });
-                    
-                   posCart = [];
-                    localStorage.removeItem('savedPosCart'); // 🟢 ล้างประวัติตะกร้าในเครื่องหลังยืนยันเสร็จ
+
+                    posCart = [];
+                    localStorage.removeItem(CACHE_KEY_CART);
                     document.getElementById('pos-remark').value = '';
                     toggleCartModal(false);
-
                 } else {
                     Swal.fire({ title:'เกิดข้อผิดพลาด', text: res.message || 'ไม่ทราบสาเหตุจากเซิร์ฟเวอร์', icon:'error', customClass:{popup:'!rounded-[2rem] font-prompt'} });
                 }
@@ -1153,32 +1078,30 @@
                 hideGlobalLoading();
                 Swal.fire({ title:'เกิดข้อผิดพลาด', text: 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ (' + e.message + ')', icon:'error', customClass:{popup:'!rounded-[2rem] font-prompt'} });
             });
-        }
+        };
 
         // ==========================================
-        // 🟢 ระบบจัดการเมนูส่วนหัว และ โหมดแอดมิน
+        // 🟢 เมนูส่วนหัว และ โหมดแอดมิน (ยืนยันสิทธิ์ผ่าน LINE User ID ฝั่ง Server)
         // ==========================================
         window.openHeaderMenu = function() {
-            let adminBtnHtml = '';
-            if (isAdminMode) {
-                adminBtnHtml = '<button onclick="toggleAdminMode()" class="w-full bg-rose-50 text-rose-600 font-bold py-3.5 rounded-xl border border-rose-200 shadow-sm transition-all flex items-center justify-center gap-2 mb-3"><svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg> ปิดโหมดแอดมิน (กลับสู่การเบิกจ่าย)</button>';
-            } else {
-                adminBtnHtml = '<button onclick="toggleAdminMode()" class="w-full bg-slate-800 text-white font-bold py-3.5 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 mb-3"><svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" /></svg> โหมดจัดการบาร์โค้ด (แอดมิน)</button>';
-            }
+            let adminBtnHtml = isAdminMode
+                ? '<button onclick="toggleAdminMode()" class="w-full bg-rose-50 text-rose-600 font-bold py-3.5 rounded-xl border border-rose-200 shadow-sm transition-all flex items-center justify-center gap-2 mb-3"><svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg> ปิดโหมดแอดมิน (กลับสู่การเบิกจ่าย)</button>'
+                : '<button onclick="toggleAdminMode()" class="w-full bg-slate-800 text-white font-bold py-3.5 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 mb-3"><svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" /></svg> โหมดจัดการบาร์โค้ด (แอดมิน)</button>';
 
             Swal.fire({
                 title: '<span class="font-black text-xl">เมนูตัวเลือก</span>',
                 html: `
-                    <div class="mt-4 font-prompt text-sm">
+                    <div class="mt-4 font-prompt text-sm space-y-2.5">
                         ${adminBtnHtml}
-                        <button onclick="liff.closeWindow();" class="w-full bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold py-3.5 rounded-xl transition-all flex items-center justify-center gap-2">
+                        <button onclick="clearLiffCacheAndReload()" class="w-full bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 font-bold py-3 rounded-xl transition-all flex items-center justify-center gap-2">
+                            🔄 รีเฟรชสิทธิ์บัญชี LINE
+                        </button>
+                        <button onclick="if(typeof liff!=='undefined'&&liff.isInClient()){liff.closeWindow();}else{window.close();}" class="w-full bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold py-3.5 rounded-xl transition-all flex items-center justify-center gap-2">
                             <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
                             ปิดแอปพลิเคชัน
                         </button>
-                    </div>
-                `,
-                showConfirmButton: false,
-                showCloseButton: true,
+                    </div>`,
+                showConfirmButton: false, showCloseButton: true,
                 customClass: { popup: '!rounded-[2rem] p-6 max-w-sm' }
             });
         };
@@ -1186,64 +1109,57 @@
         window.toggleAdminMode = function() {
             Swal.close();
             if (isAdminMode) {
-                // ปิดโหมดแอดมิน
                 isAdminMode = false;
                 scannerMode = 'dispense';
                 document.getElementById('main-header').classList.replace('bg-slate-900', 'bg-white/90');
                 document.getElementById('header-title').classList.replace('text-white', 'text-slate-800');
                 document.getElementById('header-icon-bg').className = "w-10 h-10 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-xl flex items-center justify-center text-white shadow-lg shadow-blue-500/30 transition-colors duration-300";
-                document.getElementById('floating-cart-btn').style.display = 'flex'; // โชว์ตะกร้า
+                document.getElementById('floating-cart-btn').style.display = 'flex';
                 Swal.fire({ title: 'เข้าสู่โหมดเบิกจ่าย', icon: 'success', timer: 1000, showConfirmButton: false });
                 renderPOSProducts();
             } else {
-                // 🟢 ตรวจสอบสิทธิ์เบื้องต้น
                 if (userAccessRight.includes('all') || userAccessRight.includes('view-material')) {
                     activateAdminMode();
-                } else {
-                    // 🟢 ตรวจสอบสิทธิ์แบบเจาะลึก (Deep Check) จากฐานข้อมูลโดยตรง
+                } else if (currentLiffUserId) {
+                    // 🔒 ตรวจสอบสิทธิ์ล่าสุดผ่าน verifyLiffUser (ปลอดภัย ไม่ต้องดึง fetchData ทั้งก้อน)
                     showGlobalLoading('กำลังตรวจสอบสิทธิ์...', 'เชื่อมต่อฐานข้อมูลผู้ใช้งาน...');
-                    
                     fetch(GAS_URL, {
                         method: 'POST',
                         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                        body: JSON.stringify({ action: 'fetchData' })
+                        body: JSON.stringify({ action: 'verifyLiffUser', userId: currentLiffUserId })
                     }).then(r => r.json()).then(res => {
                         hideGlobalLoading();
+                        if (res && res.status === 'license_locked') {
+                            return showMobileLicenseLocked(res.license, res.message);
+                        }
                         let hasAccess = false;
-                        
-                        if (res.status === 'success' && res.usersData) {
-                            // ค้นหาชื่อผู้ใช้จากตาราง usersData (อิงจาก Col A คือชื่อ, Col H คือสิทธิ์)
-                            let userRow = res.usersData.find(u => String(u[0]).trim() === userRealName);
-                            
-                            if (userRow) {
-                                // ดึงข้อมูลสิทธิ์จากคอลัมน์ H (index 7)
-                                userAccessRight = String(userRow[7] || '').toLowerCase(); 
-                                if (userAccessRight.includes('all') || userAccessRight.includes('view-material')) {
-                                    hasAccess = true;
-                                }
+                        if (res && res.status === 'success' && res.user) {
+                            userAccessRight = String(res.user.access || '').toLowerCase();
+                            try {
+                                const curCache = JSON.parse(localStorage.getItem(CACHE_KEY_USER) || '{}');
+                                curCache.access = res.user.access || '';
+                                localStorage.setItem(CACHE_KEY_USER, JSON.stringify(curCache));
+                            } catch (e) {}
+                            if (userAccessRight.includes('all') || userAccessRight.includes('view-material')) {
+                                hasAccess = true;
                             }
                         }
-
                         if (hasAccess) {
                             activateAdminMode();
                         } else {
-                            // ไม่มีสิทธิ์จริงๆ ปฏิเสธการเข้าถึง
                             Swal.fire({
                                 title: '<span class="text-xl font-black text-rose-600">ไม่มีสิทธิ์เข้าถึง</span>',
-                                html: '<p class="text-slate-600 font-prompt mt-2">ฟังก์ชันจัดการบาร์โค้ด <b class="text-rose-500">สงวนไว้สำหรับเจ้าหน้าที่ที่รับผิดชอบเท่านั้น</b> หากต้องการสิทธิ์เพิ่มเติมโปรดติดต่อผู้ดูแลระบบครับ</p>',
-                                icon: 'error',
-                                confirmButtonText: 'ตกลง',
-                                confirmButtonColor: '#e11d48',
-                                customClass: { 
-                                    popup: '!rounded-[2rem] font-prompt shadow-2xl p-6',
-                                    confirmButton: 'w-full bg-rose-500 hover:bg-rose-600 text-white font-bold py-3 rounded-xl transition-all mt-2'
-                                }
+                                html: '<p class="text-slate-600 font-prompt mt-2">ฟังก์ชันจัดการบาร์โค้ด <b class="text-rose-500">สงวนไว้สำหรับเจ้าหน้าที่คลังวัสดุที่รับผิดชอบเท่านั้น</b></p>',
+                                icon: 'error', confirmButtonText: 'ตกลง', confirmButtonColor: '#e11d48',
+                                customClass: { popup: '!rounded-[2rem] font-prompt shadow-2xl p-6', confirmButton: 'w-full bg-rose-500 hover:bg-rose-600 text-white font-bold py-3 rounded-xl transition-all mt-2' }
                             });
                         }
-                    }).catch(e => {
+                    }).catch(() => {
                         hideGlobalLoading();
                         Swal.fire('ข้อผิดพลาด', 'เชื่อมต่อฐานข้อมูลไม่สำเร็จ กรุณาลองใหม่', 'error');
                     });
+                } else {
+                    Swal.fire('กรุณารีเฟรชสิทธิ์', 'กรุณากด "รีเฟรชสิทธิ์บัญชี LINE" ในเมนูเพื่อยืนยันตัวตนใหม่', 'info');
                 }
             }
         };
@@ -1253,37 +1169,24 @@
             document.getElementById('main-header').classList.replace('bg-white/90', 'bg-slate-900');
             document.getElementById('header-title').classList.replace('text-slate-800', 'text-white');
             document.getElementById('header-icon-bg').className = "w-10 h-10 bg-slate-800 border border-slate-700 rounded-xl flex items-center justify-center text-white shadow-lg transition-colors duration-300";
-            document.getElementById('floating-cart-btn').style.display = 'none'; // ซ่อนตะกร้า
-            
+            document.getElementById('floating-cart-btn').style.display = 'none';
             Swal.fire({
                 title: 'โหมดแอดมินเปิดใช้งาน',
                 text: 'แตะที่รายการวัสดุเพื่อเพิ่ม/แก้ไขบาร์โค้ดได้ทันที',
-                icon: 'info',
-                timer: 2000,
-                showConfirmButton: false,
+                icon: 'info', timer: 2000, showConfirmButton: false,
                 customClass: { popup: '!rounded-[2rem] font-prompt' }
             });
             renderPOSProducts();
         }
 
-        // ==========================================
-        // 🟢 ระบบสแกนและบันทึกอัปเดตบาร์โค้ด และ รูปภาพ (ปรับโฉมใหม่ แยกปุ่มถ่ายรูป/อัลบั้ม)
-        // ==========================================
         window.openBarcodeEditor = function(index) {
             let item = matStockData.find(r => r.originalIndex === index);
             if(!item) return;
-
             let currentBarcode = item[1] !== '-' ? item[1] : '';
-
-            // ดึงรูปภาพเดิมมาแสดง (ถ้ามี)
             let imgs = []; try { imgs = JSON.parse(item[11] || '[]'); } catch(e){}
-            let currentImgHtml = '';
-            if (imgs.length > 0) {
-                let imgUrl = 'https://drive.google.com/thumbnail?id=' + imgs[0] + '&sz=w200';
-                currentImgHtml = `<div class="w-full flex justify-center mb-3"><img src="${imgUrl}" class="h-24 w-24 object-cover rounded-2xl border-4 border-white shadow-sm"></div>`;
-            } else {
-                currentImgHtml = `<div class="w-full flex justify-center mb-3"><div class="h-24 w-24 bg-slate-100 rounded-2xl flex items-center justify-center text-slate-300 border-2 border-dashed border-slate-200"><svg class="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg></div></div>`;
-            }
+            let currentImgHtml = imgs.length > 0
+                ? `<div class="w-full flex justify-center mb-3"><img src="https://drive.google.com/thumbnail?id=${imgs[0]}&sz=w200" class="h-24 w-24 object-cover rounded-2xl border-4 border-white shadow-sm"></div>`
+                : `<div class="w-full flex justify-center mb-3"><div class="h-24 w-24 bg-slate-100 rounded-2xl flex items-center justify-center text-slate-300 border-2 border-dashed border-slate-200"><svg class="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg></div></div>`;
 
             Swal.fire({
                 title: '<span class="text-xl font-black text-slate-800">จัดการข้อมูลวัสดุ</span>',
@@ -1294,31 +1197,20 @@
                             <p class="text-[13px] font-bold text-blue-800 line-clamp-2">${item[2]}</p>
                             <p class="text-[10px] text-blue-500 font-medium mt-1 uppercase tracking-widest">รหัสระบบ: ${item[0]}</p>
                         </div>
-                        
-                        <!-- 🟢 แยก 2 ปุ่มให้ชัดเจน (ถ่ายรูป / เลือกไฟล์) -->
                         <label class="text-[11px] font-bold text-slate-500 ml-1 block mb-1">อัปเดตรูปภาพ</label>
                         <div class="flex gap-2 mb-1">
-                            <!-- ซ่อน Input 2 ตัวเพื่อทำงานเบื้องหลัง -->
                             <input type="file" id="admin-image-camera" accept="image/*" capture="environment" class="hidden" onchange="document.getElementById('fake-img-name').innerText = this.files[0] ? '📷 ' + this.files[0].name : ''; document.getElementById('admin-image-gallery').value = '';">
                             <input type="file" id="admin-image-gallery" accept="image/*" class="hidden" onchange="document.getElementById('fake-img-name').innerText = this.files[0] ? '🖼️ ' + this.files[0].name : ''; document.getElementById('admin-image-camera').value = '';">
-                            
-                            <!-- ปุ่มถ่ายรูป (บังคับกล้องหลัง) -->
                             <button type="button" onclick="document.getElementById('admin-image-camera').click()" class="flex-1 py-2.5 bg-sky-50 text-sky-600 border border-sky-200 rounded-xl flex flex-col items-center justify-center gap-1 hover:bg-sky-100 transition-colors focus:outline-none">
                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
                                 <span class="text-[10px] font-bold">ถ่ายรูป</span>
                             </button>
-                            
-                            <!-- ปุ่มอัลบั้ม (เปิดคลังภาพ) -->
                             <button type="button" onclick="document.getElementById('admin-image-gallery').click()" class="flex-1 py-2.5 bg-slate-50 text-slate-600 border border-slate-200 rounded-xl flex flex-col items-center justify-center gap-1 hover:bg-slate-100 transition-colors focus:outline-none">
                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
                                 <span class="text-[10px] font-bold">เลือกอัลบั้ม</span>
                             </button>
                         </div>
-                        
-                        <!-- พื้นที่แสดงชื่อไฟล์ที่ถูกเลือก -->
                         <div id="fake-img-name" class="text-[10px] font-bold text-emerald-600 text-center h-4 truncate mb-3"></div>
-
-                        <!-- 🟢 ช่องบาร์โค้ด -->
                         <label class="text-[11px] font-bold text-slate-500 ml-1 block">เลขบาร์โค้ด (พิมพ์แก้หรือสแกน)</label>
                         <div class="relative mt-1 mb-2">
                             <input type="text" id="admin-barcode-input" value="${currentBarcode}" placeholder="ระบุบาร์โค้ด..." class="w-full px-4 py-3.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-700 focus:border-blue-400 focus:bg-white outline-none shadow-inner tracking-wider">
@@ -1326,11 +1218,8 @@
                                 <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/></svg>
                             </button>
                         </div>
-                    </div>
-                `,
-                showCancelButton: true,
-                confirmButtonText: 'บันทึกข้อมูล',
-                cancelButtonText: 'ยกเลิก',
+                    </div>`,
+                showCancelButton: true, confirmButtonText: 'บันทึกข้อมูล', cancelButtonText: 'ยกเลิก',
                 buttonsStyling: false,
                 customClass: {
                     popup: '!rounded-[2rem] p-5 md:p-6 max-w-sm',
@@ -1342,38 +1231,22 @@
                         let barcode = document.getElementById('admin-barcode-input').value.trim();
                         let camInput = document.getElementById('admin-image-camera');
                         let galInput = document.getElementById('admin-image-gallery');
-                        
-                        // เช็คว่าผู้ใช้กดเลือกไฟล์จากปุ่มไหน
-                        let file = (camInput.files && camInput.files.length > 0) ? camInput.files[0] : 
+                        let file = (camInput.files && camInput.files.length > 0) ? camInput.files[0] :
                                    ((galInput.files && galInput.files.length > 0) ? galInput.files[0] : null);
-                        
                         let resultPayload = { barcode: barcode, image: null };
-
                         if (file) {
-                            if (file.size > 2 * 1024 * 1024) {
-                                Swal.showValidationMessage('ไฟล์รูปภาพต้องมีขนาดไม่เกิน 2MB');
-                                resolve(false);
-                                return;
-                            }
+                            if (file.size > 2 * 1024 * 1024) { Swal.showValidationMessage('ไฟล์รูปภาพต้องมีขนาดไม่เกิน 2MB'); resolve(false); return; }
                             let reader = new FileReader();
                             reader.onload = function(e) {
-                                resultPayload.image = {
-                                    base64: e.target.result.split(',')[1],
-                                    mimeType: file.type,
-                                    filename: file.name
-                                };
+                                resultPayload.image = { base64: e.target.result.split(',')[1], mimeType: file.type, filename: file.name };
                                 resolve(resultPayload);
                             };
                             reader.readAsDataURL(file);
-                        } else {
-                            resolve(resultPayload); // ไม่มีรูปส่งไปเฉพาะบาร์โค้ด
-                        }
+                        } else { resolve(resultPayload); }
                     });
                 }
             }).then(res => {
-                if (res.isConfirmed && res.value) {
-                    saveAdminData(index, res.value);
-                }
+                if (res.isConfirmed && res.value) saveAdminData(index, res.value);
             });
         };
 
@@ -1384,33 +1257,24 @@
             openScanner();
         };
 
-        // 🟢 เปลียนชื่อจาก saveAdminBarcode เป็น saveAdminData เพื่อให้ครอบคลุมการเซฟรูปภาพ
         window.saveAdminData = function(index, editData) {
             let item = matStockData.find(r => r.originalIndex === index);
             if (!item) return;
-            
-            showGlobalLoading('กำลังอัปเดตข้อมูล...', 'บันทึกบาร์โค้ดและรูปภาพไปยังฐานข้อมูล', 'edit');
-            
+            showGlobalLoading('กำลังอัปเดตข้อมูล...', 'บันทึกบาร์โค้ดและรูปภาพไปยังฐานข้อมูล');
+
             let payload = {
-                code: item[0],
-                barcode: editData.barcode || '-',
-                name: item[2],
-                desc: item[3],
-                category: item[4],
-                location: item[9],
-                min: parseFloat(item[8]) || 0,
-                oldImages: item[11] || '[]'
+                code: item[0], barcode: editData.barcode || '-', name: item[2],
+                desc: item[3], category: item[4], location: item[9],
+                min: parseFloat(item[8]) || 0, oldImages: item[11] || '[]'
             };
+            if (editData.image) payload.image = editData.image;
 
-            // 🟢 หากมีรูปภาพใหม่แนบมา ให้ใส่ใน payload ด้วย
-            if (editData.image) {
-                payload.image = editData.image;
-            }
-
-            let requestBody = { 
-                action: 'updateMaterialInfo', 
+            // 🔐 ยืนยันสิทธิ์ด้วย liffUserId ฝั่ง Server (ไม่มีรหัสผ่าน 13 หลักฝังในโค้ดสาธารณะอีกต่อไป!)
+            let requestBody = {
+                action: 'updateMaterialInfo',
                 data: JSON.stringify(payload),
-                adminToken: '1941000169481' 
+                liffUserId: currentLiffUserId,
+                actorName: userRealName
             };
 
             fetch(GAS_URL, {
@@ -1419,18 +1283,20 @@
                 body: JSON.stringify(requestBody)
             }).then(r => r.json()).then(res => {
                 hideGlobalLoading();
+                if (res && res.status === 'license_locked') {
+                    return showMobileLicenseLocked(res.license, res.message);
+                }
                 if(res.status === 'success') {
                     Swal.fire({title: 'อัปเดตข้อมูลสำเร็จ', icon: 'success', timer: 1500, showConfirmButton: false});
-                    fetchStockData(); // โหลดใหม่เพื่อให้ข้อมูลรูปและจุดเปลี่ยนสี
+                    fetchStockData();
                 } else {
                     Swal.fire('ข้อผิดพลาดจากเซิร์ฟเวอร์', res.message, 'error');
                 }
-            }).catch(e => {
+            }).catch(() => {
                 hideGlobalLoading();
                 Swal.fire('ข้อผิดพลาด', 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้', 'error');
             });
         };
-        
     </script>
 </body>
 </html>
