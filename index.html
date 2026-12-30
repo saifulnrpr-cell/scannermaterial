@@ -236,6 +236,30 @@
         let isAdminMode = false;
         let scannerMode = 'dispense';
         let editTargetItem = null;
+        let editTargetField = 'base'; // 'base' = บาร์โค้ดหน่วยย่อย | 'bulk' = บาร์โค้ดหน่วยใหญ่
+        let adminDraftEditState = null;
+
+        function getRowDualUnit(row) {
+            let bulkUnit = (row && row[12] && String(row[12]).trim() !== '-') ? String(row[12]).trim() : '';
+            let packFactor = (row && parseFloat(row[13]) > 1) ? parseFloat(row[13]) : 0;
+            let bulkBarcode = (row && row[14] && String(row[14]).trim() !== '-') ? String(row[14]).replace(/'/g, '').trim() : '';
+            if (!bulkUnit || packFactor <= 1) { bulkUnit = ''; packFactor = 0; }
+            return { bulkUnit, packFactor, bulkBarcode, hasBulk: Boolean(bulkUnit && packFactor > 1) };
+        }
+
+        function formatDualStockHint(qty, baseUnit, bulkUnit, packFactor) {
+            if (!bulkUnit || packFactor <= 1) return '';
+            let fullBulk = Math.floor(qty / packFactor);
+            let rem = Math.round((qty - fullBulk * packFactor) * 100) / 100;
+            if (fullBulk > 0 && rem > 0) return fullBulk + ' ' + bulkUnit + ' +' + rem;
+            if (fullBulk > 0) return fullBulk + ' ' + bulkUnit;
+            return '×' + packFactor + '/' + bulkUnit;
+        }
+
+        function getCartItemBaseQty(c) {
+            if (!c) return 0;
+            return (c.dispenseMode === 'bulk' && c.packFactor > 1) ? (c.qty * c.packFactor) : c.qty;
+        }
         let liffInitialized = false;
         let isSyncingNow = false;
 
@@ -473,10 +497,24 @@
                     if (stockItem) {
                         let maxStock = parseFloat(stockItem[5]) || 0;
                         if (maxStock > 0) {
-                            if (cartItem.qty > maxStock) { cartItem.qty = maxStock; hasChanges = true; }
+                            let du = getRowDualUnit(stockItem);
                             cartItem.maxQty = maxStock;
                             cartItem.index = stockItem.originalIndex;
                             cartItem.desc = (stockItem[3] && stockItem[3] !== '-') ? stockItem[3] : '';
+                            cartItem.bulkUnit = du.bulkUnit;
+                            cartItem.packFactor = du.packFactor;
+                            cartItem.bulkBarcode = du.bulkBarcode;
+                            if (!du.hasBulk) cartItem.dispenseMode = 'base';
+                            if (!cartItem.dispenseMode) cartItem.dispenseMode = 'base';
+                            let maxAllowed = (cartItem.dispenseMode === 'bulk' && du.packFactor > 1) ? Math.floor(maxStock / du.packFactor) : maxStock;
+                            if (maxAllowed < 1 && cartItem.dispenseMode === 'bulk') {
+                                cartItem.dispenseMode = 'base';
+                                cartItem.qty = Math.min(maxStock, cartItem.qty);
+                                hasChanges = true;
+                            } else if (cartItem.qty > maxAllowed) {
+                                cartItem.qty = maxAllowed;
+                                hasChanges = true;
+                            }
                             validCart.push(cartItem);
                         } else { hasChanges = true; }
                     } else { hasChanges = true; }
@@ -822,6 +860,7 @@
                 if (!isAdminMode && qty <= 0) return false;
                 let matchSearch = searchVal === '' ||
                     String(row[1] || '').toLowerCase().includes(searchVal) ||
+                    String(row[14] || '').toLowerCase().includes(searchVal) ||
                     String(row[2] || '').toLowerCase().includes(searchVal) ||
                     String(row[3] || '').toLowerCase().includes(searchVal);
                 let matchCat = catVal === 'all' || String(row[4] || '') === catVal;
@@ -848,27 +887,33 @@
                 let imgUrl = imgs.length > 0 ? 'https://drive.google.com/thumbnail?id=' + imgs[0] + '&sz=w300' : '';
                 let imgTag = imgUrl ? `<img src="${imgUrl}" loading="lazy" class="w-full h-full object-contain p-1 mix-blend-multiply">` : `<div class="w-full h-full flex items-center justify-center text-slate-300"><svg class="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg></div>`;
 
+                let du = getRowDualUnit(row);
                 let inCart = posCart.find(c => c.index === row.originalIndex);
-                let cartQty = inCart ? inCart.qty : 0;
-                let remain = qty - cartQty;
+                let cartBaseQty = getCartItemBaseQty(inCart);
+                let remain = qty - cartBaseQty;
                 let isDisable = remain <= 0;
+                let dualHint = formatDualStockHint(remain, unit, du.bulkUnit, du.packFactor);
 
                 let adminDotHtml = '';
                 if (isAdminMode) {
                     isDisable = false;
-                    adminDotHtml = (barcode && barcode !== '-')
-                        ? '<span class="absolute top-2 left-2 w-3.5 h-3.5 bg-emerald-500 rounded-full border-2 border-white shadow-md z-20" title="มีบาร์โค้ดแล้ว"></span>'
-                        : '<span class="absolute top-2 left-2 w-3.5 h-3.5 bg-rose-500 animate-pulse rounded-full border-2 border-white shadow-md z-20" title="ยังไม่มีบาร์โค้ด"></span>';
+                    let hasSmallBc = (barcode && barcode !== '-');
+                    let hasBulkBc = Boolean(du.bulkBarcode);
+                    adminDotHtml = `<div class="absolute top-2 left-2 flex items-center gap-1 z-20">
+                        <span class="w-3.5 h-3.5 ${hasSmallBc ? 'bg-emerald-500' : 'bg-rose-500 animate-pulse'} rounded-full border-2 border-white shadow-md" title="บาร์โค้ดหน่วยย่อย"></span>
+                        ${du.hasBulk ? `<span class="px-1 py-0.5 rounded text-[8px] font-black border border-white shadow-sm ${hasBulkBc ? 'bg-indigo-600 text-white' : 'bg-amber-400 text-slate-900'}" title="บาร์โค้ดหน่วยใหญ่">📦</span>` : ''}
+                    </div>`;
                 }
 
-                let actionCall = isAdminMode ? `openBarcodeEditor(${row.originalIndex})` : (isDisable ? '' : `addToCartByIndex(${row.originalIndex}, 1)`);
+                let actionCall = isAdminMode ? `openBarcodeEditor(${row.originalIndex})` : (isDisable ? '' : `addToCartByIndex(${row.originalIndex}, 1, 'tap')`);
                 let descHtml = (desc && desc !== '-') ? `<p class="text-[9px] font-bold text-slate-400 truncate leading-tight mt-0.5">${escapeHtml(desc)}</p>` : '';
+                let cartBadgeTxt = inCart ? (inCart.dispenseMode === 'bulk' ? (inCart.qty + ' ' + inCart.bulkUnit) : String(inCart.qty)) : '';
 
                 html += `
                 <div class="relative w-full aspect-square rounded-2xl bg-gradient-to-br ${theme.border} p-[2px] shadow-sm active:scale-95 transition-all ${isDisable ? 'opacity-50 grayscale' : 'cursor-pointer hover:-translate-y-1'}" onclick="${actionCall}">
                     <div class="w-full h-full bg-white rounded-[calc(1rem-2px)] flex flex-col overflow-hidden relative">
                         ${adminDotHtml}
-                        ${!isAdminMode && cartQty > 0 ? `<div class="absolute top-1.5 right-1.5 bg-rose-500 text-white w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-black shadow-md z-10 border-2 border-white">${cartQty}</div>` : ''}
+                        ${!isAdminMode && cartBaseQty > 0 ? `<div class="absolute top-1.5 right-1.5 bg-rose-500 text-white px-1.5 min-w-[24px] h-6 rounded-full flex items-center justify-center text-[10px] font-black shadow-md z-10 border-2 border-white">${escapeHtml(cartBadgeTxt)}</div>` : ''}
                         <div class="flex-1 min-h-0 w-full bg-white flex items-center justify-center p-2">${imgTag}</div>
                         <div class="flex justify-between items-center px-2 py-1.5 gap-1 shrink-0">
                             <div class="min-w-0 flex-1">
@@ -880,8 +925,8 @@
                                 <span class="text-[8px] font-bold leading-none">${escapeHtml(unit)}</span>
                             </div>
                         </div>
-                        <div class="border-t border-slate-100 flex justify-between items-center px-2 py-1.5 shrink-0">
-                            <span class="text-[8px] font-black ${theme.text} truncate pr-1">${escapeHtml(cat)}</span>
+                        <div class="border-t border-slate-100 flex justify-between items-center px-2 py-1.5 gap-1 shrink-0">
+                            <span class="text-[8px] font-black ${dualHint ? 'text-indigo-600' : theme.text} truncate pr-1">${dualHint ? ('📦 ' + escapeHtml(dualHint)) : escapeHtml(cat)}</span>
                             <span class="text-[8px] font-black ${theme.text} shrink-0">${escapeHtml(loc)}</span>
                         </div>
                     </div>
@@ -894,7 +939,7 @@
             localStorage.setItem(CACHE_KEY_CART, JSON.stringify(posCart));
         };
 
-        window.addToCartByIndex = function(originalIndex, addQty = 1) {
+        window.addToCartByIndex = function(originalIndex, addQty = 1, mode = 'base') {
             let row = matStockData.find(r => r.originalIndex === originalIndex);
             if (!row) return;
             let code = row[0];
@@ -904,12 +949,72 @@
             let maxQty = parseFloat(row[5]) || 0;
             let unit = row[6] || '';
             let price = parseFloat(row[7]) || 0;
+            let du = getRowDualUnit(row);
 
+            let effectiveMode = (mode === 'bulk' && du.hasBulk) ? 'bulk' : 'base';
             let existing = posCart.find(c => c.index === originalIndex);
+
             if (existing) {
-                existing.qty = Math.min(maxQty, existing.qty + addQty);
+                if (mode === 'tap') {
+                    let maxUnits = (existing.dispenseMode === 'bulk' && existing.packFactor > 1) ? Math.floor(existing.maxQty / existing.packFactor) : existing.maxQty;
+                    if (existing.qty < maxUnits) existing.qty++;
+                    else showAppToast('ครบจำนวนสต๊อกคงเหลือแล้ว', 'warn');
+                } else if (existing.dispenseMode === effectiveMode) {
+                    let maxUnits = (effectiveMode === 'bulk' && du.packFactor > 1) ? Math.floor(maxQty / du.packFactor) : maxQty;
+                    existing.qty = Math.min(maxUnits, existing.qty + addQty);
+                } else {
+                    let curBase = getCartItemBaseQty(existing);
+                    let addBase = (effectiveMode === 'bulk' && du.packFactor > 1) ? (addQty * du.packFactor) : addQty;
+                    let nextBase = Math.min(maxQty, curBase + addBase);
+                    if (effectiveMode === 'bulk' && du.packFactor > 1 && nextBase % du.packFactor === 0) {
+                        existing.dispenseMode = 'bulk';
+                        existing.qty = nextBase / du.packFactor;
+                    } else {
+                        existing.dispenseMode = 'base';
+                        existing.qty = nextBase;
+                    }
+                }
             } else if (maxQty > 0) {
-                posCart.push({ index: originalIndex, code, barcode, name, desc, maxQty, qty: Math.min(maxQty, addQty), unit, price });
+                if (effectiveMode === 'bulk' && du.packFactor > 1) {
+                    let maxBulk = Math.floor(maxQty / du.packFactor);
+                    if (maxBulk < 1) {
+                        showAppToast('สต๊อกคงเหลือไม่ถึง 1 ' + du.bulkUnit, 'warn');
+                        return;
+                    }
+                    posCart.push({
+                        index: originalIndex, code, barcode, name, desc, maxQty,
+                        qty: Math.min(maxBulk, addQty), unit, price,
+                        dispenseMode: 'bulk', bulkUnit: du.bulkUnit, packFactor: du.packFactor, bulkBarcode: du.bulkBarcode
+                    });
+                } else {
+                    posCart.push({
+                        index: originalIndex, code, barcode, name, desc, maxQty,
+                        qty: Math.min(maxQty, addQty), unit, price,
+                        dispenseMode: 'base', bulkUnit: du.bulkUnit, packFactor: du.packFactor, bulkBarcode: du.bulkBarcode
+                    });
+                }
+            }
+            saveCartToLocal();
+            renderPOSCart();
+            renderPOSProducts();
+        };
+
+        window.switchCartItemUnit = function(cartIdx, targetMode) {
+            let item = posCart[cartIdx];
+            if (!item || !item.bulkUnit || !(item.packFactor > 1)) return;
+            if (targetMode === 'bulk') {
+                let maxBulk = Math.floor(item.maxQty / item.packFactor);
+                if (maxBulk < 1) {
+                    showAppToast('สต๊อกคงเหลือไม่ถึง 1 ' + item.bulkUnit + ' (ต้องมี ≥ ' + item.packFactor + ' ' + item.unit + ')', 'warn');
+                    return;
+                }
+                let curBase = getCartItemBaseQty(item);
+                item.dispenseMode = 'bulk';
+                item.qty = Math.min(maxBulk, Math.max(1, Math.floor(curBase / item.packFactor)));
+            } else {
+                let curBase = getCartItemBaseQty(item);
+                item.dispenseMode = 'base';
+                item.qty = Math.min(item.maxQty, Math.max(1, curBase));
             }
             saveCartToLocal();
             renderPOSCart();
@@ -919,9 +1024,13 @@
         window.updateCartQty = function(cartIdx, delta) {
             let item = posCart[cartIdx];
             if (!item) return;
+            let maxAllowed = (item.dispenseMode === 'bulk' && item.packFactor > 1) ? Math.floor(item.maxQty / item.packFactor) : item.maxQty;
             item.qty += delta;
             if (item.qty <= 0) posCart.splice(cartIdx, 1);
-            else if (item.qty > item.maxQty) item.qty = item.maxQty;
+            else if (item.qty > maxAllowed) {
+                item.qty = maxAllowed;
+                showAppToast('ครบจำนวนสต๊อกสูงสุดแล้ว', 'warn');
+            }
             saveCartToLocal();
             renderPOSCart();
             renderPOSProducts();
@@ -955,13 +1064,25 @@
 
             let html = '';
             posCart.forEach((item, idx) => {
+                let hasBulk = Boolean(item.bulkUnit && item.packFactor > 1);
+                let isBulk = (hasBulk && item.dispenseMode === 'bulk');
+                let baseQty = getCartItemBaseQty(item);
+                let activeUnit = isBulk ? item.bulkUnit : item.unit;
                 let descLine = item.desc ? `<p class="text-[10px] font-bold text-slate-400 truncate">${escapeHtml(item.desc)}</p>` : '';
+                let unitToggleHtml = hasBulk ? `
+                    <div class="inline-flex items-center bg-slate-100 rounded-lg p-0.5 mt-1.5 gap-0.5">
+                        <button type="button" onclick="switchCartItemUnit(${idx}, 'base')" class="px-2 py-0.5 rounded-md text-[10px] font-bold transition-all ${!isBulk ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500'}">${escapeHtml(item.unit)}</button>
+                        <button type="button" onclick="switchCartItemUnit(${idx}, 'bulk')" class="px-2 py-0.5 rounded-md text-[10px] font-bold transition-all ${isBulk ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500'}">${escapeHtml(item.bulkUnit)} (×${item.packFactor})</button>
+                    </div>` : '';
+
                 html += `
                 <div class="bg-white p-3 rounded-2xl border border-slate-100 shadow-sm flex items-center justify-between gap-2">
                     <div class="flex-1 min-w-0 pr-1">
-                        <p class="text-[9px] font-black text-blue-500 tracking-widest truncate uppercase">${escapeHtml(item.barcode || item.code)}</p>
+                        <p class="text-[9px] font-black text-blue-500 tracking-widest truncate uppercase">${escapeHtml(isBulk && item.bulkBarcode ? item.bulkBarcode : (item.barcode || item.code))}</p>
                         <h4 class="text-xs font-black text-slate-800 truncate">${escapeHtml(item.name)}</h4>
                         ${descLine}
+                        ${isBulk ? `<p class="text-[9px] font-bold text-indigo-500 mt-0.5">ตัดสต๊อกจริง ${baseQty} ${escapeHtml(item.unit)}</p>` : ''}
+                        ${unitToggleHtml}
                     </div>
                     <div class="flex flex-col items-end gap-1 shrink-0">
                         <div class="flex items-center bg-slate-50 border border-slate-100 rounded-full p-0.5">
@@ -969,7 +1090,7 @@
                             <div class="flex items-baseline gap-1 w-10 justify-center"><span class="text-xs font-black text-slate-800 tabular-nums">${item.qty}</span></div>
                             <button onclick="updateCartQty(${idx}, 1)" class="w-6 h-6 flex items-center justify-center rounded-full bg-white text-blue-600 shadow-sm active:bg-blue-50 focus:outline-none"><svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M12 4v16m8-8H4"/></svg></button>
                         </div>
-                        <span class="text-[9px] font-bold text-slate-400 mr-1">${escapeHtml(item.unit)}</span>
+                        <span class="text-[9px] font-bold text-slate-400 mr-1">${escapeHtml(activeUnit)}</span>
                     </div>
                     <button onclick="removeFromCart(${idx})" class="w-8 h-8 shrink-0 flex items-center justify-center text-rose-400 bg-rose-50 rounded-full ml-1 active:bg-rose-100 focus:outline-none"><svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg></button>
                 </div>`;
@@ -1078,68 +1199,159 @@
             scanCooldown = false;
         }
 
+        let activeScanModalState = { mode: 'base', remainBase: 0, packFactor: 0, baseUnit: '', bulkUnit: '' };
+
+        window.setScanModalUnit = function(mode) {
+            let st = activeScanModalState;
+            if (mode === 'bulk' && (!st.bulkUnit || st.packFactor <= 1)) return;
+            let maxBulk = st.packFactor > 1 ? Math.floor(st.remainBase / st.packFactor) : 0;
+            if (mode === 'bulk' && maxBulk < 1) {
+                showAppToast('คงเหลือไม่ถึง 1 ' + st.bulkUnit + ' (เหลือ ' + st.remainBase + ' ' + st.baseUnit + ')', 'warn');
+                return;
+            }
+            st.mode = mode;
+            let maxForMode = (mode === 'bulk') ? maxBulk : st.remainBase;
+            let inp = document.getElementById('scan-qty-input');
+            if (inp) {
+                inp.max = maxForMode;
+                if (parseInt(inp.value) > maxForMode || parseInt(inp.value) < 1) inp.value = 1;
+            }
+            let btnB = document.getElementById('scan-unit-btn-base');
+            let btnK = document.getElementById('scan-unit-btn-bulk');
+            if (btnB && btnK) {
+                btnB.className = 'flex-1 py-2 rounded-xl text-xs font-black transition-all ' + (mode === 'base' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500');
+                btnK.className = 'flex-1 py-2 rounded-xl text-xs font-black transition-all ' + (mode === 'bulk' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500');
+            }
+            updateScanModalHint();
+        };
+
+        window.updateScanModalHint = function() {
+            let st = activeScanModalState;
+            let inp = document.getElementById('scan-qty-input');
+            let hintEl = document.getElementById('scan-remain-hint');
+            let qty = parseInt(inp?.value) || 1;
+            if (!hintEl) return;
+            if (st.mode === 'bulk' && st.packFactor > 1) {
+                let maxBulk = Math.floor(st.remainBase / st.packFactor);
+                let deductBase = qty * st.packFactor;
+                hintEl.innerHTML = 'เบิกเป็นหน่วยใหญ่ (สูงสุด <b class="text-indigo-600">' + maxBulk + ' ' + escapeHtml(st.bulkUnit) + '</b>) • ตัดสต๊อกจริง <b class="text-blue-600">' + deductBase + ' ' + escapeHtml(st.baseUnit) + '</b>';
+            } else {
+                hintEl.innerHTML = 'ระบุจำนวนที่ต้องการเบิก (คงเหลือ <b class="text-blue-600">' + st.remainBase + ' ' + escapeHtml(st.baseUnit) + '</b>)';
+            }
+        };
+
         function onScanSuccess(decodedText) {
             if (scannerMode === 'admin_edit') {
                 beepSound.play().catch(e => {});
                 if (navigator.vibrate) navigator.vibrate([100]);
                 closeScanner();
                 let newBarcode = decodedText.trim();
-                let duplicate = matStockData.find(r => r[1] === newBarcode && r.originalIndex !== editTargetItem);
+                let normNew = newBarcode.toLowerCase();
+                let duplicate = matStockData.find(r => {
+                    let b1 = String(r[1] || '').replace(/'/g, '').trim().toLowerCase();
+                    let b2 = String(r[14] || '').replace(/'/g, '').trim().toLowerCase();
+                    if (r.originalIndex === editTargetItem) {
+                        return (editTargetField === 'base' && b2 === normNew) || (editTargetField === 'bulk' && b1 === normNew);
+                    }
+                    return (b1 && b1 !== '-' && b1 === normNew) || (b2 && b2 !== '-' && b2 === normNew);
+                });
                 if (duplicate) {
                     Swal.fire({
                         title: 'บาร์โค้ดซ้ำ!',
-                        html: 'บาร์โค้ดนี้ถูกใช้งานโดยรายการ<br><b class="text-rose-500">"' + escapeHtml(duplicate[2]) + '"</b> แล้ว',
+                        html: 'บาร์โค้ดนี้ถูกใช้งานแล้วโดยรายการ<br><b class="text-rose-500">"' + escapeHtml(duplicate[2]) + '"</b>',
                         icon: 'error', customClass: { popup: '!rounded-[2rem] font-prompt' }
                     });
                     scannerMode = 'dispense';
                     return;
                 }
-                openBarcodeEditor(editTargetItem);
-                setTimeout(() => { document.getElementById('admin-barcode-input').value = newBarcode; }, 100);
+                let draft = Object.assign({}, adminDraftEditState || {});
+                if (editTargetField === 'bulk') draft.bulkBarcode = newBarcode;
+                else draft.barcode = newBarcode;
+                openBarcodeEditor(editTargetItem, draft);
                 scannerMode = 'dispense';
             } else {
                 if (scanCooldown) return;
                 scanCooldown = true;
                 let barcode = decodedText.trim().toLowerCase();
-                let foundItem = matStockData.find(r => String(r[1] || '').toLowerCase() === barcode || String(r[0] || '').toLowerCase() === barcode);
+                let scannedAsBulk = false;
+                let foundItem = matStockData.find(r => {
+                    let bSmall = String(r[1] || '').replace(/'/g, '').trim().toLowerCase();
+                    let bCode = String(r[0] || '').trim().toLowerCase();
+                    let bBulk = String(r[14] || '').replace(/'/g, '').trim().toLowerCase();
+                    if (bBulk && bBulk !== '-' && bBulk === barcode) {
+                        scannedAsBulk = true;
+                        return true;
+                    }
+                    return (bSmall && bSmall !== '-' && bSmall === barcode) || bCode === barcode;
+                });
+
                 if (foundItem) {
                     beepSound.play().catch(e => {});
                     if (navigator.vibrate) navigator.vibrate([100]);
+                    let du = getRowDualUnit(foundItem);
                     let existingInCart = posCart.find(c => c.index === foundItem.originalIndex);
-                    let cartQty = existingInCart ? existingInCart.qty : 0;
+                    let cartBaseQty = getCartItemBaseQty(existingInCart);
                     let max = parseFloat(foundItem[5]) || 0;
-                    let remain = max - cartQty;
+                    let remain = max - cartBaseQty;
                     let itemDesc = (foundItem[3] && foundItem[3] !== '-') ? foundItem[3] : '';
+                    let initMode = (scannedAsBulk && du.hasBulk) ? 'bulk' : 'base';
 
-                    if (remain <= 0) {
+                    if (remain <= 0 || (initMode === 'bulk' && remain < du.packFactor)) {
                         if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+                        let errTitle = remain <= 0 ? 'สต๊อกหมด!' : ('คงเหลือไม่ถึง 1 ' + du.bulkUnit + '!');
+                        let errMsg = remain <= 0
+                            ? ('ไม่สามารถเบิกวัสดุ "' + foundItem[2] + '" เพิ่มได้แล้ว')
+                            : ('วัสดุ "' + foundItem[2] + '" เหลือเพียง ' + remain + ' ' + (foundItem[6] || '') + ' (1 ' + du.bulkUnit + ' = ' + du.packFactor + ' ' + (foundItem[6] || '') + ')');
+                        if (isContinuousScanMode) {
+                            showScannerToast(errTitle, 'error');
+                            setTimeout(() => { scanCooldown = false; }, 1500);
+                            return;
+                        }
                         if (html5Qrcode) html5Qrcode.pause(true);
                         Swal.fire({
-                            title: 'สต๊อกหมด!', text: 'ไม่สามารถเบิกวัสดุ "' + foundItem[2] + '" เพิ่มได้แล้ว',
+                            title: errTitle, text: errMsg,
                             icon: 'error', confirmButtonText: 'รับทราบ', customClass: { popup: '!rounded-[2rem] font-prompt' }
                         }).then(() => { scanCooldown = false; if (html5Qrcode) html5Qrcode.resume(); });
                         return;
                     }
+
                     if (isContinuousScanMode) {
-                        addToCartByIndex(foundItem.originalIndex, 1);
-                        let updatedItem = posCart.find(c => c.index === foundItem.originalIndex);
-                        showScannerToast(`เพิ่ม ${foundItem[2]} (${updatedItem.qty} ${foundItem[6] || ''})`, 'success');
+                        addToCartByIndex(foundItem.originalIndex, 1, initMode);
+                        let toastTxt = initMode === 'bulk'
+                            ? `📦 เพิ่ม ${foundItem[2]} (+1 ${du.bulkUnit} = ${du.packFactor} ${foundItem[6] || ''})`
+                            : `เพิ่ม ${foundItem[2]} (+1 ${foundItem[6] || ''})`;
+                        showScannerToast(toastTxt, 'success');
                         if (html5Qrcode) html5Qrcode.pause(true);
                         setTimeout(() => { scanCooldown = false; if (html5Qrcode) html5Qrcode.resume(); }, 1200);
                     } else {
                         if (html5Qrcode) html5Qrcode.pause(true);
+                        activeScanModalState = {
+                            mode: initMode,
+                            remainBase: remain,
+                            packFactor: du.packFactor,
+                            baseUnit: foundItem[6] || '',
+                            bulkUnit: du.bulkUnit
+                        };
+                        let initMaxForMode = (initMode === 'bulk' && du.packFactor > 1) ? Math.floor(remain / du.packFactor) : remain;
+                        let unitToggleHtml = du.hasBulk ? `
+                            <div class="bg-slate-100 p-1 rounded-2xl flex items-center gap-1 my-3">
+                                <button type="button" id="scan-unit-btn-base" onclick="setScanModalUnit('base')" class="flex-1 py-2 rounded-xl text-xs font-black transition-all ${initMode === 'base' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500'}">${escapeHtml(foundItem[6] || 'หน่วยย่อย')}</button>
+                                <button type="button" id="scan-unit-btn-bulk" onclick="setScanModalUnit('bulk')" class="flex-1 py-2 rounded-xl text-xs font-black transition-all ${initMode === 'bulk' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500'}">📦 ${escapeHtml(du.bulkUnit)} (×${du.packFactor})</button>
+                            </div>` : '';
+
                         Swal.fire({
-                            title: '<span class="text-xl font-black">พบวัสดุในคลัง</span>',
+                            title: `<span class="text-xl font-black">${initMode === 'bulk' ? '📦 สแกนหน่วยใหญ่' : 'พบวัสดุในคลัง'}</span>`,
                             html: `
                                 <div class="mt-2 text-center font-prompt">
                                     <h3 class="text-lg font-bold text-blue-600">${escapeHtml(foundItem[2])}</h3>
                                     ${itemDesc ? `<p class="text-xs font-bold text-slate-500 mt-0.5">${escapeHtml(itemDesc)}</p>` : ''}
-                                    <p class="text-xs text-slate-400 uppercase tracking-widest mt-1 mb-4">รหัส: ${escapeHtml(foundItem[1] || foundItem[0])}</p>
-                                    <p class="text-[11px] font-bold text-slate-500 uppercase tracking-widest mb-2">ระบุจำนวนที่ต้องการเบิก (คงเหลือ ${remain} ${escapeHtml(foundItem[6] || '')})</p>
+                                    <p class="text-xs text-slate-400 uppercase tracking-widest mt-1 mb-2">รหัส: ${escapeHtml(scannedAsBulk ? du.bulkBarcode : (foundItem[1] || foundItem[0]))}</p>
+                                    ${unitToggleHtml}
+                                    <p id="scan-remain-hint" class="text-[11px] font-bold text-slate-500 mb-2"></p>
                                     <div class="flex items-center justify-center gap-4 bg-slate-50 py-3 px-6 rounded-[2rem] border border-slate-100 w-max mx-auto shadow-inner">
-                                        <button type="button" onclick="adjustScanQty(-1, ${remain})" class="w-12 h-12 bg-white rounded-full shadow-sm text-rose-500 font-bold text-2xl flex items-center justify-center active:scale-95 focus:outline-none">-</button>
-                                        <input type="number" id="scan-qty-input" value="1" min="1" max="${remain}" class="w-16 bg-transparent text-center text-3xl font-black text-slate-800 outline-none" readonly>
-                                        <button type="button" onclick="adjustScanQty(1, ${remain})" class="w-12 h-12 bg-white rounded-full shadow-sm text-blue-600 font-bold text-2xl flex items-center justify-center active:scale-95 focus:outline-none">+</button>
+                                        <button type="button" onclick="adjustScanQty(-1)" class="w-12 h-12 bg-white rounded-full shadow-sm text-rose-500 font-bold text-2xl flex items-center justify-center active:scale-95 focus:outline-none">-</button>
+                                        <input type="number" id="scan-qty-input" value="1" min="1" max="${initMaxForMode}" class="w-16 bg-transparent text-center text-3xl font-black text-slate-800 outline-none" readonly>
+                                        <button type="button" onclick="adjustScanQty(1)" class="w-12 h-12 bg-white rounded-full shadow-sm text-blue-600 font-bold text-2xl flex items-center justify-center active:scale-95 focus:outline-none">+</button>
                                     </div>
                                 </div>`,
                             showDenyButton: true, showCancelButton: true,
@@ -1153,11 +1365,12 @@
                                 confirmButton: 'w-full bg-blue-600 hover:bg-blue-700 text-white font-black py-3.5 rounded-2xl shadow-md transition-all',
                                 denyButton: 'w-full bg-emerald-500 hover:bg-emerald-600 text-white font-black py-3.5 rounded-2xl shadow-md transition-all',
                                 cancelButton: 'w-full bg-slate-100 hover:bg-slate-200 text-slate-500 font-bold py-3.5 rounded-2xl transition-all'
-                            }
+                            },
+                            didOpen: () => { updateScanModalHint(); }
                         }).then((result) => {
                             if (result.isConfirmed || result.isDenied) {
                                 let addQty = parseInt(document.getElementById('scan-qty-input').value) || 1;
-                                addToCartByIndex(foundItem.originalIndex, addQty);
+                                addToCartByIndex(foundItem.originalIndex, addQty, activeScanModalState.mode);
                                 if (result.isConfirmed) { closeScanner(); scanCooldown = false; }
                                 else { scanCooldown = false; if (html5Qrcode) html5Qrcode.resume(); }
                             } else { scanCooldown = false; if (html5Qrcode) html5Qrcode.resume(); }
@@ -1180,12 +1393,15 @@
             }
         }
 
-        window.adjustScanQty = function(delta, max) {
+        window.adjustScanQty = function(delta) {
+            let st = activeScanModalState;
+            let max = (st.mode === 'bulk' && st.packFactor > 1) ? Math.floor(st.remainBase / st.packFactor) : st.remainBase;
             let input = document.getElementById('scan-qty-input');
-            let val = parseInt(input.value) + delta;
+            let val = (parseInt(input.value) || 1) + delta;
             if (val < 1) val = 1;
             if (val > max) val = max;
             input.value = val;
+            updateScanModalHint();
         };
 
         let loaderInterval;
@@ -1247,7 +1463,23 @@
 
             let payloadData = {
                 date: finalSaveDate, ref: ref, remark: remark,
-                items: posCart.map(c => ({ code: c.code, barcode: c.barcode, name: c.name, qty: c.qty, unit: c.unit, price: c.price }))
+                items: posCart.map(c => {
+                    let isBulk = (c.dispenseMode === 'bulk' && c.bulkUnit && c.packFactor > 1);
+                    let baseQty = getCartItemBaseQty(c);
+                    return {
+                        code: c.code,
+                        barcode: c.barcode,
+                        bulkBarcode: c.bulkBarcode || '',
+                        name: c.name,
+                        qty: baseQty,
+                        unit: c.unit,
+                        price: c.price,
+                        dispenseMode: isBulk ? 'bulk' : 'base',
+                        displayQty: c.qty,
+                        displayUnit: isBulk ? c.bulkUnit : c.unit,
+                        packFactor: c.packFactor || 0
+                    };
+                })
             };
 
             try {
@@ -1264,7 +1496,7 @@
                     // อัปเดตยอดสต๊อกใน Cache ทันที เพื่อให้เปิดรอบถัดไปตรงกับยอดที่เพิ่งตัด
                     posCart.forEach(c => {
                         let st = matStockData.find(r => r[0] === c.code);
-                        if (st) st[5] = Math.max(0, (parseFloat(st[5]) || 0) - c.qty);
+                        if (st) st[5] = Math.max(0, (parseFloat(st[5]) || 0) - getCartItemBaseQty(c));
                     });
                     try { localStorage.setItem(CACHE_KEY_STOCK, JSON.stringify({ data: matStockData, savedAt: Date.now() })); } catch (e) {}
 
@@ -1422,46 +1654,75 @@
             renderPOSProducts();
         }
 
-        window.openBarcodeEditor = function(index) {
+        window.openBarcodeEditor = function(index, draftOverride = null) {
             let item = matStockData.find(r => r.originalIndex === index);
             if (!item) return;
-            let currentBarcode = item[1] !== '-' ? item[1] : '';
+            let du = getRowDualUnit(item);
+            let currentBarcode = draftOverride && draftOverride.barcode !== undefined ? draftOverride.barcode : (item[1] !== '-' ? String(item[1]).replace(/'/g, '') : '');
+            let currentBulkUnit = draftOverride && draftOverride.bulkUnit !== undefined ? draftOverride.bulkUnit : du.bulkUnit;
+            let currentPackFactor = draftOverride && draftOverride.packFactor !== undefined ? draftOverride.packFactor : (du.packFactor > 1 ? String(du.packFactor) : '');
+            let currentBulkBarcode = draftOverride && draftOverride.bulkBarcode !== undefined ? draftOverride.bulkBarcode : du.bulkBarcode;
+
             let itemDesc = (item[3] && item[3] !== '-') ? item[3] : '';
             let imgs = []; try { imgs = JSON.parse(item[11] || '[]'); } catch (e) {}
             let currentImgHtml = imgs.length > 0
-                ? `<div class="w-full flex justify-center mb-3"><img src="https://drive.google.com/thumbnail?id=${imgs[0]}&sz=w200" class="h-24 w-24 object-cover rounded-2xl border-4 border-white shadow-sm"></div>`
-                : `<div class="w-full flex justify-center mb-3"><div class="h-24 w-24 bg-slate-100 rounded-2xl flex items-center justify-center text-slate-300 border-2 border-dashed border-slate-200"><svg class="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg></div></div>`;
+                ? `<div class="w-full flex justify-center mb-3"><img src="https://drive.google.com/thumbnail?id=${imgs[0]}&sz=w200" class="h-20 w-20 object-cover rounded-2xl border-4 border-white shadow-sm"></div>`
+                : `<div class="w-full flex justify-center mb-3"><div class="h-20 w-20 bg-slate-100 rounded-2xl flex items-center justify-center text-slate-300 border-2 border-dashed border-slate-200"><svg class="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg></div></div>`;
 
             Swal.fire({
                 title: '<span class="text-xl font-black text-slate-800">จัดการข้อมูลวัสดุ</span>',
                 html: `
-                    <div class="mt-4 font-prompt text-left">
+                    <div class="mt-3 font-prompt text-left max-h-[60vh] overflow-y-auto custom-scrollbar pr-0.5">
                         ${currentImgHtml}
-                        <div class="bg-blue-50 border border-blue-100 p-3 rounded-xl mb-4 text-center">
+                        <div class="bg-blue-50 border border-blue-100 p-2.5 rounded-xl mb-3 text-center">
                             <p class="text-[13px] font-bold text-blue-800 line-clamp-2">${escapeHtml(item[2])}</p>
                             ${itemDesc ? `<p class="text-[11px] font-bold text-slate-500 mt-0.5">${escapeHtml(itemDesc)}</p>` : ''}
-                            <p class="text-[10px] text-blue-500 font-medium mt-1 uppercase tracking-widest">รหัสระบบ: ${escapeHtml(item[0])}</p>
+                            <p class="text-[10px] text-blue-500 font-medium mt-0.5 uppercase tracking-widest">รหัสระบบ: ${escapeHtml(item[0])} • หน่วยย่อย: ${escapeHtml(item[6] || '-')}</p>
                         </div>
                         <label class="text-[11px] font-bold text-slate-500 ml-1 block mb-1">อัปเดตรูปภาพ</label>
                         <div class="flex gap-2 mb-1">
                             <input type="file" id="admin-image-camera" accept="image/*" capture="environment" class="hidden" onchange="document.getElementById('fake-img-name').innerText = this.files[0] ? '📷 ' + this.files[0].name : ''; document.getElementById('admin-image-gallery').value = '';">
                             <input type="file" id="admin-image-gallery" accept="image/*" class="hidden" onchange="document.getElementById('fake-img-name').innerText = this.files[0] ? '🖼️ ' + this.files[0].name : ''; document.getElementById('admin-image-camera').value = '';">
-                            <button type="button" onclick="document.getElementById('admin-image-camera').click()" class="flex-1 py-2.5 bg-sky-50 text-sky-600 border border-sky-200 rounded-xl flex flex-col items-center justify-center gap-1 hover:bg-sky-100 transition-colors focus:outline-none">
-                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
-                                <span class="text-[10px] font-bold">ถ่ายรูป</span>
+                            <button type="button" onclick="document.getElementById('admin-image-camera').click()" class="flex-1 py-2 bg-sky-50 text-sky-600 border border-sky-200 rounded-xl flex items-center justify-center gap-1.5 hover:bg-sky-100 transition-colors focus:outline-none">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                                <span class="text-[11px] font-bold">ถ่ายรูป</span>
                             </button>
-                            <button type="button" onclick="document.getElementById('admin-image-gallery').click()" class="flex-1 py-2.5 bg-slate-50 text-slate-600 border border-slate-200 rounded-xl flex flex-col items-center justify-center gap-1 hover:bg-slate-100 transition-colors focus:outline-none">
-                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-                                <span class="text-[10px] font-bold">เลือกอัลบั้ม</span>
+                            <button type="button" onclick="document.getElementById('admin-image-gallery').click()" class="flex-1 py-2 bg-slate-50 text-slate-600 border border-slate-200 rounded-xl flex items-center justify-center gap-1.5 hover:bg-slate-100 transition-colors focus:outline-none">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                                <span class="text-[11px] font-bold">เลือกอัลบั้ม</span>
                             </button>
                         </div>
-                        <div id="fake-img-name" class="text-[10px] font-bold text-emerald-600 text-center h-4 truncate mb-3"></div>
-                        <label class="text-[11px] font-bold text-slate-500 ml-1 block">เลขบาร์โค้ด (พิมพ์แก้หรือสแกน)</label>
-                        <div class="relative mt-1 mb-2">
-                            <input type="text" id="admin-barcode-input" value="${escapeHtml(currentBarcode)}" placeholder="ระบุบาร์โค้ด..." class="w-full px-4 py-3.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-700 focus:border-blue-400 focus:bg-white outline-none shadow-inner tracking-wider">
-                            <button type="button" onclick="startAdminScanner(${index})" class="absolute right-2 top-1/2 -translate-y-1/2 bg-slate-800 hover:bg-slate-700 text-white p-2 rounded-lg transition-colors shadow-sm focus:outline-none" title="สแกนบาร์โค้ด">
-                                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/></svg>
+                        <div id="fake-img-name" class="text-[10px] font-bold text-emerald-600 text-center h-4 truncate mb-2"></div>
+
+                        <label class="text-[11px] font-bold text-slate-500 ml-1 block">เลขบาร์โค้ดหน่วยย่อย (${escapeHtml(item[6] || 'หน่วยหลัก')})</label>
+                        <div class="relative mt-1 mb-3">
+                            <input type="text" id="admin-barcode-input" value="${escapeHtml(currentBarcode)}" placeholder="ระบุหรือสแกนบาร์โค้ดหน่วยย่อย..." class="w-full pl-3.5 pr-12 py-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:border-blue-400 focus:bg-white outline-none shadow-inner tracking-wider">
+                            <button type="button" onclick="startAdminScanner(${index}, 'base')" class="absolute right-1.5 top-1/2 -translate-y-1/2 bg-slate-800 hover:bg-slate-700 text-white p-2 rounded-lg transition-colors shadow-sm focus:outline-none" title="สแกนบาร์โค้ดหน่วยย่อย">
+                                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/></svg>
                             </button>
+                        </div>
+
+                        <div class="bg-indigo-50/70 border border-indigo-200/80 rounded-2xl p-3 space-y-2.5">
+                            <p class="text-[11px] font-black text-indigo-700">📦 หน่วยใหญ่ & บาร์โค้ดหน่วยใหญ่ (เลือกกรอกได้)</p>
+                            <div class="grid grid-cols-2 gap-2">
+                                <div>
+                                    <label class="text-[10px] font-bold text-slate-500 block mb-1">ชื่อหน่วยใหญ่</label>
+                                    <input type="text" id="admin-bulk-unit-input" value="${escapeHtml(currentBulkUnit)}" placeholder="เช่น ลัง, แพ็ค" class="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-indigo-500">
+                                </div>
+                                <div>
+                                    <label class="text-[10px] font-bold text-slate-500 block mb-1">อัตราแปลง (${escapeHtml(item[6] || 'ย่อย')}/ใหญ่)</label>
+                                    <input type="number" id="admin-pack-factor-input" step="0.01" value="${escapeHtml(currentPackFactor)}" placeholder="เช่น 6" class="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-bold text-center text-indigo-700 outline-none focus:border-indigo-500">
+                                </div>
+                            </div>
+                            <div>
+                                <label class="text-[10px] font-bold text-slate-500 block mb-1">เลขบาร์โค้ดหน่วยใหญ่ (ข้างลัง/แพ็ค)</label>
+                                <div class="relative">
+                                    <input type="text" id="admin-bulk-barcode-input" value="${escapeHtml(currentBulkBarcode)}" placeholder="สแกนหรือพิมพ์บาร์โค้ดข้างลัง..." class="w-full pl-3 pr-11 py-2.5 bg-white border border-indigo-200 rounded-xl text-xs font-bold text-indigo-800 focus:border-indigo-500 outline-none tracking-wider">
+                                    <button type="button" onclick="startAdminScanner(${index}, 'bulk')" class="absolute right-1.5 top-1/2 -translate-y-1/2 bg-indigo-600 hover:bg-indigo-700 text-white p-1.5 rounded-lg transition-colors shadow-sm focus:outline-none" title="สแกนบาร์โค้ดหน่วยใหญ่">
+                                        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/></svg>
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>`,
                 showCancelButton: true, confirmButtonText: 'บันทึกข้อมูล', cancelButtonText: 'ยกเลิก',
@@ -1474,11 +1735,14 @@
                 preConfirm: () => {
                     return new Promise((resolve) => {
                         let barcode = document.getElementById('admin-barcode-input').value.trim();
+                        let bulkUnit = (document.getElementById('admin-bulk-unit-input')?.value || '').trim();
+                        let packFactor = parseFloat(document.getElementById('admin-pack-factor-input')?.value) || 0;
+                        let bulkBarcode = (document.getElementById('admin-bulk-barcode-input')?.value || '').trim();
                         let camInput = document.getElementById('admin-image-camera');
                         let galInput = document.getElementById('admin-image-gallery');
                         let file = (camInput.files && camInput.files.length > 0) ? camInput.files[0] :
                                    ((galInput.files && galInput.files.length > 0) ? galInput.files[0] : null);
-                        let resultPayload = { barcode: barcode, image: null };
+                        let resultPayload = { barcode: barcode, bulkUnit: bulkUnit, packFactor: packFactor, bulkBarcode: bulkBarcode, image: null };
                         if (file) {
                             if (file.size > 2 * 1024 * 1024) { Swal.showValidationMessage('ไฟล์รูปภาพต้องมีขนาดไม่เกิน 2MB'); resolve(false); return; }
                             let reader = new FileReader();
@@ -1491,26 +1755,40 @@
                     });
                 }
             }).then(res => {
-                if (res.isConfirmed && res.value) saveAdminData(index, res.value);
+                if (res.isConfirmed && res.value) {
+                    adminDraftEditState = null;
+                    saveAdminData(index, res.value);
+                }
             });
         };
 
-        window.startAdminScanner = function(index) {
+        window.startAdminScanner = function(index, targetField = 'base') {
+            adminDraftEditState = {
+                barcode: (document.getElementById('admin-barcode-input')?.value || '').trim(),
+                bulkUnit: (document.getElementById('admin-bulk-unit-input')?.value || '').trim(),
+                packFactor: (document.getElementById('admin-pack-factor-input')?.value || '').trim(),
+                bulkBarcode: (document.getElementById('admin-bulk-barcode-input')?.value || '').trim()
+            };
             Swal.close();
             scannerMode = 'admin_edit';
             editTargetItem = index;
+            editTargetField = targetField;
             openScanner();
         };
 
         window.saveAdminData = async function(index, editData) {
             let item = matStockData.find(r => r.originalIndex === index);
             if (!item) return;
-            showGlobalLoading('กำลังอัปเดตข้อมูล...', 'บันทึกบาร์โค้ดและรูปภาพไปยังฐานข้อมูล');
+            showGlobalLoading('กำลังอัปเดตข้อมูล...', 'บันทึกบาร์โค้ด หน่วยใหญ่ และรูปภาพไปยังฐานข้อมูล');
 
             let payload = {
                 code: item[0], barcode: editData.barcode || '-', name: item[2],
                 desc: item[3], category: item[4], location: item[9],
-                min: parseFloat(item[8]) || 0, oldImages: item[11] || '[]'
+                min: parseFloat(item[8]) || 0,
+                bulkUnit: editData.bulkUnit || '',
+                packFactor: parseFloat(editData.packFactor) || 0,
+                bulkBarcode: editData.bulkBarcode || '',
+                oldImages: item[11] || '[]'
             };
             if (editData.image) payload.image = editData.image;
 
